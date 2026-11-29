@@ -24,7 +24,7 @@
 						:disabled="loadingFormat !== null"
 						@click="exportAs(format)"
 					>
-						Export as {{ format.name }}
+						Download {{ format.name }}
 					</v-button>
 				</div>
 			</v-card>
@@ -69,7 +69,7 @@ export default defineComponent({
 			loadingFormat,
 			formats,
 			label: props.label,
-			title: `Export ${REPORT_NAMES[props.reportType] ?? props.label}`,
+			title: `${REPORT_NAMES[props.reportType] ?? props.label} generated`,
 			closeDialog() {
 				if (loadingFormat.value === null) isDialogOpen.value = false;
 			},
@@ -83,10 +83,6 @@ export default defineComponent({
 
 					downloadBlob(await format.export(reportType, value), `${name}.${format.extension}`);
 
-					store.add({
-						title: `${REPORT_NAMES[reportType]} generated`,
-						type: 'success',
-					});
 					isDialogOpen.value = false;
 				} catch (error) {
 					console.error(error);
