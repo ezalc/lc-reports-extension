@@ -1,5 +1,10 @@
 import ExcelJS from "exceljs/dist/exceljs.min.js";
+import JSZip from "jszip";
 import {
+	countWrappedLines,
+	measureTextWidth,
+	NOT_AVAILABLE,
+	textOrNotAvailable,
 	createDailyReportData,
 	createDeliveryOrderData,
 	createNonMovementReportData,
@@ -48,7 +53,7 @@ const REPORT_TEXT = {
 	nonMovement: {
 		item: "Item",
 		daysSinceLastSeen: "No. of Days Since Last Seen",
-		agingHeaders: ["31 - 60", "> 60", "> 60 Days Outstanding"],
+		agingHeaders: ["0 - 30", "31 - 60", "> 60"],
 		noItems: "No items provided.",
 	},
 	serviceSummary: {
@@ -75,41 +80,6 @@ const REPORT_TEXT = {
 	},
 };
 
-// [red, green, blue] floats from 0 to 1. toHex() converts them for Excel.
-const COLORS = {
-	ink: [0.12, 0.16, 0.2],
-	muted: [0.32, 0.38, 0.44],
-	line: [0.77, 0.82, 0.87],
-	brand: [0.04, 0.24, 0.36],
-	soft: [0.95, 0.97, 0.99],
-	header: [0.93, 0.96, 0.99],
-	total: [0.98, 0.99, 1],
-	white: [1, 1, 1],
-	billing: {
-		brand: [0.19, 0.27, 0.35],
-		quantity: [0.96, 0.98, 1],
-		value: [0.97, 0.98, 0.99],
-		tax: [1, 0.97, 0.93],
-		subtotal: [0.94, 0.98, 0.94],
-	},
-	movement: {
-		ink: [0.12, 0.12, 0.12],
-		muted: [0.4, 0.4, 0.4],
-		rule: [0.62, 0.62, 0.62],
-		strong: [0.1, 0.1, 0.1],
-		boxBorder: [0.55, 0.55, 0.55],
-		headerFill: [0.92, 0.94, 0.98],
-		headerRule: [0.86, 0.9, 0.95],
-	},
-	weight: {
-		ink: [0.1, 0.1, 0.1],
-		muted: [0.45, 0.45, 0.45],
-		headerText: [0.62, 0.62, 0.62],
-		headerRule: [0.88, 0.9, 0.93],
-		strong: [0.1, 0.1, 0.1],
-	},
-};
-
 // ---- values ----
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
@@ -120,6 +90,7 @@ const toNumber = (value) => {
 const roundToTwoDecimals = (value) => Math.round((toNumber(value) + Number.EPSILON) * 100) / 100;
 const hasValue = (value) => value != null && value !== "";
 const toNullableNumber = (value) => (hasValue(value) ? toNumber(value) : null);
+const numberOrNotAvailable = (value) => (hasValue(value) ? formatNumber(value) : NOT_AVAILABLE);
 
 // ---- formats ----
 
@@ -130,8 +101,8 @@ const formatNumber = (value, options = {}) =>
 const formatInteger = (value) => formatNumber(value, { maximumFractionDigits: 0 });
 const formatMoney = (value) =>
 	formatNumber(roundToTwoDecimals(value), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const formatOrDash = (value, format) => (value === null ? "-" : format(value));
-const formatMoneyOrDash = (value) => (value === null || value === 0 ? "-" : formatMoney(value));
+const formatOrNotAvailable = (value, format) => (value === null ? NOT_AVAILABLE : format(value));
+const formatMoneyOrNotAvailable = (value) => (value === null ? NOT_AVAILABLE : value === 0 ? "-" : formatMoney(value));
 
 const toDate = (value) => {
 	if (!hasValue(value)) return null;
@@ -145,27 +116,28 @@ const toDate = (value) => {
 const padTwoDigits = (number) => String(number).padStart(2, "0");
 const formatLongDate = (value) => {
 	const date = toDate(value);
-	return date ? new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric" }).format(date) : "-";
+	return date ? new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric" }).format(date) : NOT_AVAILABLE;
 };
 const formatDayMonthYear = (value) => {
 	const date = toDate(value);
-	return date ? `${date.getDate()}/${date.getMonth() + 1}/${date.getFullYear()}` : "-";
+	return date ? `${date.getDate()}/${date.getMonth() + 1}/${date.getFullYear()}` : NOT_AVAILABLE;
 };
 const formatDayMonth = (value) => {
 	const date = toDate(value);
-	return date ? `${padTwoDigits(date.getDate())}-${MONTH_NAMES[date.getMonth()]}` : "-";
+	return date ? `${padTwoDigits(date.getDate())}-${MONTH_NAMES[date.getMonth()]}` : NOT_AVAILABLE;
 };
 const formatSlashDate = (value) => {
 	const date = toDate(value);
-	return date ? `${padTwoDigits(date.getDate())}/${padTwoDigits(date.getMonth() + 1)}/${date.getFullYear()}` : "-";
+	return date ? `${padTwoDigits(date.getDate())}/${padTwoDigits(date.getMonth() + 1)}/${date.getFullYear()}` : NOT_AVAILABLE;
 };
-const formatWordDate = (date) => `${date.getDate()} ${MONTH_NAMES[date.getMonth()]} ${date.getFullYear()}`;
-const formatLocaleStamp = (value = new Date()) => {
+const formatWordDate = (date) => (date ? `${date.getDate()} ${MONTH_NAMES[date.getMonth()]} ${date.getFullYear()}` : NOT_AVAILABLE);
+const formatLocaleStamp = (value) => {
 	const date = toDate(value);
-	return date ? date.toLocaleString("en-GB") : "-";
+	return date ? date.toLocaleString("en-GB") : NOT_AVAILABLE;
 };
-const formatDateTime = (value = new Date()) => {
-	const date = toDate(value) ?? new Date();
+const formatDateTime = (value) => {
+	const date = toDate(value);
+	if (!date) return NOT_AVAILABLE;
 	const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true });
 	return `${formatDayMonthYear(date)} ${time}`;
 };
@@ -174,53 +146,57 @@ const formatDateTime = (value = new Date()) => {
 
 function normalizeDeliveryOrder(data = {}) {
 	const items = asArray(data.items).map((item = {}) => ({
-		name: item.name ?? "",
-		department: item.department ?? "-",
+		name: textOrNotAvailable(item.name),
+		department: textOrNotAvailable(item.department),
 		quantity: toNumber(item.quantity),
-		unit: item.unit ?? "",
+		unit: textOrNotAvailable(item.unit),
 	}));
-	const company = { name: data.company?.name ?? "Company Name", address: data.company?.address ?? "Company Address" };
-	const customer = { name: data.customer?.name ?? "Customer Name", address: data.customer?.address ?? "Customer Address" };
+	const company = { name: textOrNotAvailable(data.company?.name), address: textOrNotAvailable(data.company?.address) };
+	// Bill To shows the address only, the user keys the customer name into the address
+	const customer = { address: textOrNotAvailable(data.customer?.address) };
 	const deliverTo = {
-		name: data.deliverTo?.name ?? customer.name,
-		address: data.deliverTo?.address ?? customer.address,
+		name: textOrNotAvailable(data.deliverTo?.name),
+		address: textOrNotAvailable(data.deliverTo?.address),
 	};
 	const totals = data.totals ?? {};
-	const trolleyQuantity = toNumber(data.trolleyQty);
+	const trolleyQuantity = data.trolleyQty;
 	const trolleyIds = data.trolleyIds ?? "";
 	return {
 		company,
 		customer,
 		deliverTo,
 		items,
-		doNumber: data.doNumber ?? "N/A",
-		driver: data.driver ?? "N/A",
-		date: data.date ?? new Date(),
+		doNumber: textOrNotAvailable(data.doNumber),
+		driver: textOrNotAvailable(data.driver),
+		servicing: textOrNotAvailable(data.servicing),
+		date: data.date,
 		totalQuantity: totals.totalQuantity,
-		quantityUnit: totals.totalQuantityUnit ?? data.totalQuantityUnit ?? (items[0]?.unit || "pcs"),
+		quantityUnit: totals.totalQuantityUnit ?? data.totalQuantityUnit ?? "pcs",
 		totalWeight: totals.totalWeight ?? data.totalWeight,
 		weightUnit: totals.totalWeightUnit ?? data.totalWeightUnit ?? "kg",
 		trolleyQuantity,
 		trolleyIds,
-		hasTrolley: Boolean(trolleyQuantity > 0 || trolleyIds),
+		hasTrolley: Boolean(toNumber(trolleyQuantity) > 0 || trolleyIds),
 	};
 }
 
 function normalizeBilling(data = {}) {
 	const period = data.period ?? data.dateRange ?? {};
-	const periodDate = toDate(period.month) ?? toDate(period.from) ?? toDate(period.to) ?? new Date();
-	const monthRange = {
-		from: new Date(periodDate.getFullYear(), periodDate.getMonth(), 1),
-		to: new Date(periodDate.getFullYear(), periodDate.getMonth() + 1, 0),
-	};
+	const periodDate = toDate(period.month) ?? toDate(period.from) ?? toDate(period.to);
+	const monthRange = periodDate
+		? {
+				from: new Date(periodDate.getFullYear(), periodDate.getMonth(), 1),
+				to: new Date(periodDate.getFullYear(), periodDate.getMonth() + 1, 0),
+			}
+		: { from: null, to: null };
 	const deliveries = asArray(data.deliveries ?? data.days)
 		.map((delivery) => ({
 			date: toDate(delivery.date ?? delivery.deliveryDate),
-			doNumber: delivery.doNumber ?? delivery.reference ?? "-",
+			doNumber: textOrNotAvailable(delivery.doNumber),
 		}))
 		.filter((delivery) => delivery.date)
 		.sort((first, second) => first.date - second.date);
-	if (!deliveries.length) deliveries.push({ date: monthRange.from, doNumber: "-" });
+	if (!deliveries.length) deliveries.push({ date: monthRange.from, doNumber: NOT_AVAILABLE });
 	const deliveryCount = deliveries.length;
 
 	const rawTaxRate = toNumber(data.taxRate ?? data.sstRate);
@@ -228,9 +204,9 @@ function normalizeBilling(data = {}) {
 
 	const items = asArray(data.items).map((item, index) => ({
 		no: item.no ?? index + 1,
-		description: item.description ?? item.name ?? "",
-		servicing: item.servicing === "Express" || item.servicing === "Special" ? item.servicing : "Normal",
-		unit: item.unit ?? "PCS",
+		description: textOrNotAvailable(item.description),
+		servicing: textOrNotAvailable(item.servicing),
+		unit: textOrNotAvailable(item.unit),
 		unitPrice: toNumber(item.unitPrice),
 		quantities: Array.from({ length: deliveryCount }, (_, dayIndex) => toNumber(asArray(item.quantities)[dayIndex])),
 		totalQuantity: toNumber(item.totalQty),
@@ -245,8 +221,8 @@ function normalizeBilling(data = {}) {
 		);
 	return {
 		reportTitle: data.reportTitle ?? "Billing Report",
-		hotelName: data.hotelName ?? data.company?.name ?? "Hotel Name",
-		department: data.department ?? "IRD",
+		hotelName: textOrNotAvailable(data.hotelName),
+		department: textOrNotAvailable(data.department),
 		monthRange,
 		deliveries,
 		deliveryCount,
@@ -270,11 +246,12 @@ function normalizeBilling(data = {}) {
 function normalizeDaily(data = {}) {
 	return {
 		reportTitle: data.reportTitle ?? "Daily Summary",
-		hotelName: data.hotelName ?? "Hotel Name",
-		date: data.date ? new Date(data.date) : new Date(),
+		hotelName: textOrNotAvailable(data.hotelName),
+		date: data.date,
+		generatedOn: data.generatedOn,
 		items: asArray(data.Items).map((item) => ({
-			linenType: item.linenType ?? "-",
-			department: item.department ?? "-",
+			linenType: textOrNotAvailable(item.linenType),
+			department: textOrNotAvailable(item.department),
 			linenIn: item.LinenIn,
 			linenOut: item.LinenOut,
 			stock: item.Stock,
@@ -286,11 +263,11 @@ function normalizeDaily(data = {}) {
 function normalizeNonMovement(data = {}) {
 	return {
 		reportTitle: data.reportTitle ?? "Inventory Aging Report",
-		hotelName: data.hotelName ?? "Hotel Name",
-		generatedOn: data.generatedOn ? new Date(data.generatedOn) : undefined,
+		hotelName: textOrNotAvailable(data.hotelName),
+		generatedOn: data.generatedOn,
 		items: asArray(data.items).map((item) => ({
-			customer: item.customer ?? "-",
-			item: item.item ?? "-",
+			customer: textOrNotAvailable(item.customer),
+			item: textOrNotAvailable(item.item),
 			days31to60: item.days31to60,
 			days60plus: item.days60plus,
 			total: item.total,
@@ -301,7 +278,13 @@ function normalizeNonMovement(data = {}) {
 // Nothing to map, the raw value is used
 function normalizeServiceSummary(data) {
 	const record = data ?? {};
-	return { hotelName: record.hotelName, from: record.from, to: record.to, orders: asArray(record.orders) };
+	return {
+		hotelName: textOrNotAvailable(record.hotelName),
+		from: textOrNotAvailable(record.from),
+		to: textOrNotAvailable(record.to),
+		generatedOn: record.generatedOn,
+		orders: asArray(record.orders),
+	};
 }
 
 const MOVEMENT_TOTAL_KEYS = [
@@ -318,8 +301,8 @@ const MOVEMENT_TOTAL_KEYS = [
 
 function normalizeMovementSummary(data = {}) {
 	const normalizeLine = (item) => ({
-		description: item.description ?? item.name ?? "-",
-		department: item.department ?? "-",
+		description: textOrNotAvailable(item.description),
+		department: textOrNotAvailable(item.department),
 		quantity: toNumber(item.quantity),
 		unitPrice: toNullableNumber(item.unitPrice),
 		totalValue: hasValue(item.totalValue) ? roundToTwoDecimals(item.totalValue) : null,
@@ -327,12 +310,12 @@ function normalizeMovementSummary(data = {}) {
 	const rawTotals = data.totals ?? {};
 	return {
 		reportTitle: data.reportTitle ?? "Daily Linen Delivery Report",
-		hotelName: data.hotelName ?? "Hotel Name",
+		hotelName: textOrNotAvailable(data.hotelName),
 		currency: data.currencySymbol ?? "$",
-		reportDate: toDate(data.date) ?? new Date(),
+		reportDate: toDate(data.date),
 		generatedOn: data.generatedOn,
 		orders: asArray(data.orders).map((order) => ({
-			doNumber: order.doNumber ?? "-",
+			doNumber: textOrNotAvailable(order.doNumber),
 			quantity: toNumber(order.quantity),
 			totalValue: roundToTwoDecimals(order.totalValue),
 		})),
@@ -344,15 +327,11 @@ function normalizeMovementSummary(data = {}) {
 
 function normalizeWeightSummary(data = {}) {
 	const items = asArray(data.items);
-	const itemDates = items
-		.map((item) => toDate(item.date))
-		.filter(Boolean)
-		.sort((first, second) => first - second);
 	return {
 		reportTitle: data.reportTitle ?? "Weight Summary Report",
-		driver: data.driver ?? "-",
-		fromDate: toDate(data.period?.from) ?? itemDates[0] ?? null,
-		toDate: toDate(data.period?.to) ?? itemDates[itemDates.length - 1] ?? null,
+		driver: textOrNotAvailable(data.driver),
+		fromDate: toDate(data.period?.from),
+		toDate: toDate(data.period?.to),
 		generatedOn: data.generatedOn,
 		items,
 		totalGrossWeight: data.totalGrossWeight,
@@ -363,15 +342,15 @@ function normalizeWeightSummary(data = {}) {
 
 const deliveryItemCells = (item, index) => [
 	index + 1,
-	item.name || "-",
-	item.department || "-",
+	item.name,
+	item.department,
 	formatNumber(item.quantity),
-	item.unit || "-",
+	item.unit,
 ];
 
 const billingItemCells = (item) => [
 	item.no,
-	item.description || "-",
+	item.description,
 	item.servicing,
 	item.unit,
 	formatMoney(item.unitPrice),
@@ -424,46 +403,46 @@ const agingItemCells = (item) => [
 ];
 
 const serviceOrderCells = (order) => [
-	order.doDate ?? "-",
-	order.doNumber ?? "-",
-	order.customer ?? "-",
-	order.quantity ?? "-",
-	order.trolleyQty ?? "-",
-	order.weight ?? "-",
-	order.deliveredDate ?? "-",
-	order.department ?? "-",
-	order.driver ?? "-",
+	textOrNotAvailable(order.doDate),
+	textOrNotAvailable(order.doNumber),
+	textOrNotAvailable(order.customer),
+	textOrNotAvailable(order.quantity),
+	textOrNotAvailable(order.trolleyQty),
+	textOrNotAvailable(order.weight),
+	textOrNotAvailable(order.deliveredDate),
+	textOrNotAvailable(order.department),
+	textOrNotAvailable(order.driver),
 ];
 
 const movementOrderCells = (order) => [order.doNumber, formatInteger(order.quantity), formatMoney(order.totalValue)];
 
 const movementOrderTotalCells = (totals) => [
 	"Total",
-	formatOrDash(totals.ordersTotalQty, formatInteger),
-	formatOrDash(totals.ordersTotalValue, formatMoney),
+	formatOrNotAvailable(totals.ordersTotalQty, formatInteger),
+	formatOrNotAvailable(totals.ordersTotalValue, formatMoney),
 ];
 
 const movementLineCells = (line) => [
 	line.description,
 	line.department,
 	formatInteger(line.quantity),
-	formatMoneyOrDash(line.unitPrice),
-	formatMoneyOrDash(line.totalValue),
+	formatMoneyOrNotAvailable(line.unitPrice),
+	formatMoneyOrNotAvailable(line.totalValue),
 ];
 
 // Undefined when there are no lines
 const movementLineTotalCells = (lines, totalQuantity, totalValue) =>
-	lines.length ? ["Total", "", formatOrDash(totalQuantity, formatInteger), "-", totalValue ? formatMoney(totalValue) : "-"] : undefined;
+	lines.length ? ["Total", "", formatOrNotAvailable(totalQuantity, formatInteger), "-", totalValue ? formatMoney(totalValue) : "-"] : undefined;
 
-const weightItemCells = (item, driver) => [
+const weightItemCells = (item) => [
 	formatSlashDate(item.date),
-	item.doNumber ?? "-",
-	item.customer ?? "-",
-	item.deliveredBy ?? driver,
-	item.plNumber ?? "-",
-	item.trolley ?? "-",
-	formatNumber(item.weightIncTrolley),
-	formatNumber(item.weight),
+	textOrNotAvailable(item.doNumber),
+	textOrNotAvailable(item.customer),
+	textOrNotAvailable(item.deliveredBy),
+	textOrNotAvailable(item.plNumber),
+	textOrNotAvailable(item.trolley),
+	numberOrNotAvailable(item.weightIncTrolley),
+	numberOrNotAvailable(item.weight),
 ];
 
 const weightTotalCells = (totalGrossWeight) => [
@@ -474,7 +453,7 @@ const weightTotalCells = (totalGrossWeight) => [
 	"",
 	"",
 	"",
-	hasValue(totalGrossWeight) ? formatNumber(totalGrossWeight) : "-",
+	numberOrNotAvailable(totalGrossWeight),
 ];
 
 // Cells have an absolute x and width in PDF points. The column grid is the union of
@@ -484,44 +463,43 @@ const FONT_NAME = "Arial";
 const PAGE_WIDTH = 595.28;
 const PAGE_HEIGHT = 841.89;
 
-// COLORS are 0 to 1 floats, spreadsheets use hex
-const toHex = (color) =>
-	color.map((channel) => Math.round(channel * 255).toString(16).padStart(2, "0")).join("").toUpperCase();
-const paletteFrom = (colors) => Object.fromEntries(Object.entries(colors).map(([name, color]) => [name, toHex(color)]));
-
-// Colours most reports share
-const BASE_PALETTE = paletteFrom({
-	ink: COLORS.ink,
-	muted: COLORS.muted,
-	line: COLORS.line,
-	brand: COLORS.brand,
-	soft: COLORS.soft,
-	header: COLORS.header,
-});
-
 // ---- layout helpers ----
 
 const sumOf = (numbers) => numbers.reduce((total, number) => total + number, 0);
 
-const estimateLineCount = (text, width, fontSize, bold) => {
-	const characterWidth = fontSize * (bold ? 0.6 : 0.55);
-	const charactersPerLine = Math.max(1, Math.floor(width / characterWidth));
-	return String(text ?? "")
-		.split("\n")
-		.reduce((total, line) => total + Math.max(1, Math.ceil(line.length / charactersPerLine)), 0);
-};
 
 const spacer = (height) => ({ height, cells: [] });
+
+// Largest bold size (0.5 steps) that fits the text in maxLines, like fitFontSize() in the PDF
+const fitFontSize = (text, maxSize, minSize, width, maxLines) => {
+	for (let size = maxSize; size > minSize; size -= 0.5) {
+		if (countWrappedLines(text, size, width, true) <= maxLines) return size;
+	}
+	return minSize;
+};
+
+// Bold heading that shrinks to fit, with the PDF's 1.3 line height
+const fittedHeadingRow = (text, width, { maxSize, minSize, maxLines }) => {
+	const size = fitFontSize(text, maxSize, minSize, width, maxLines);
+	return {
+		height: countWrappedLines(text, size, width, true) * size * 1.3,
+		cells: [block(0, width, text, { size, bold: true })],
+	};
+};
 const block = (x, width, text, style = {}) => ({ x, width, text, ...style });
-const textRow = (height, width, text, style) => ({ height, cells: [block(0, width, text, style)] });
-const generatedOnRow = (width, text, color) => textRow(12, width, text, { size: 8, color, align: "right" });
-const ruleRow = (width, color, thick, height = 4) => ({
+// Height is for one line; long text wraps and the row grows to fit, like the PDF
+const textRow = (height, width, text, style = {}) => ({
+	height: height * countWrappedLines(text, style.size ?? 10, width, style.bold ?? false),
+	cells: [block(0, width, text, style)],
+});
+const generatedOnRow = (width, text) => textRow(12, width, text, { size: 8, align: "right" });
+const ruleRow = (width, height) => ({
 	height,
-	cells: [block(0, width, "", { borderBottom: { color, thick } })],
+	cells: [block(0, width, "", { borderBottom: { thick: true } })],
 });
 
 // Bordered table, like drawTable() in pdf-generator.js.
-// A cell is a string, a number or { text, span, align, bold, color, fill, size }.
+// A cell is a string, a number or { text, span, align, bold, size }.
 function tableRows({
 	x = 0,
 	columns,
@@ -531,15 +509,15 @@ function tableRows({
 	headerFontSize = fontSize,
 	minHeight = 20,
 	headerMinHeight = 18,
-	padding = 4,
-	borderColor,
-	textColor,
-	headerFill,
+	padding = 6,
+	lineHeight,
 	headerBold = true,
 }) {
 	const columnX = columns.map((_, index) => x + sumOf(columns.slice(0, index).map((column) => column.width)));
-	const buildRow = (cellSpecs, { isHeader, rowFill, rowBold, rowMinHeight }) => {
+	const buildRow = (cellSpecs, { isHeader, rowBold, rowMinHeight }) => {
 		const size = isHeader ? headerFontSize : fontSize;
+		// The PDF uses 1.2 line height for header rows
+		const rowLineHeight = isHeader ? headerFontSize * 1.2 : lineHeight;
 		let columnIndex = 0;
 		const cells = [];
 		for (const spec of cellSpecs) {
@@ -553,10 +531,10 @@ function tableRows({
 				text: cellSpec.text,
 				size: cellSpec.size ?? size,
 				bold: cellSpec.bold ?? rowBold,
-				color: cellSpec.color ?? textColor,
-				fill: cellSpec.fill ?? rowFill,
 				align: cellSpec.align ?? (isHeader ? column?.headerAlign : column?.align) ?? "left",
-				border: borderColor,
+				// Excel has no cell padding, one indent level stands in for the PDF padding
+				indent: 1,
+				border: true,
 				valign: "middle",
 				wrap: true,
 			});
@@ -564,19 +542,31 @@ function tableRows({
 		}
 		const contentHeight = Math.max(
 			...cells.map(
-				(cell) => estimateLineCount(cell.text, cell.width - padding * 2, cell.size, cell.bold) * cell.size * 1.25 + padding * 2,
+				(cell) => countWrappedLines(cell.text, cell.size, cell.width - padding * 2, cell.bold) * (rowLineHeight ?? cell.size * 1.25) + padding * 2,
 			),
 		);
 		return { height: Math.max(rowMinHeight, contentHeight), cells };
 	};
-	return [
-		...headerRows.map((cellSpecs) =>
-			buildRow(cellSpecs, { isHeader: true, rowFill: headerFill, rowBold: headerBold, rowMinHeight: headerMinHeight }),
+	return markTable(
+		headerRows.map((cellSpecs) =>
+			buildRow(cellSpecs, { isHeader: true, rowBold: headerBold, rowMinHeight: headerMinHeight }),
 		),
-		...rows.map((row) =>
-			buildRow(row.cells, { isHeader: false, rowFill: row.backgroundColor, rowBold: row.bold ?? false, rowMinHeight: row.minHeight ?? minHeight }),
+		rows.map((row) =>
+			buildRow(row.cells, { isHeader: false, rowBold: row.bold ?? false, rowMinHeight: row.minHeight ?? minHeight }),
 		),
-	];
+	);
+}
+
+// Marks rows for writeWorksheet's page breaks, like the PDF tables: the header repeats
+// on each new page and stays on the same page as the first body row.
+function markTable(headerRows, bodyRows) {
+	const table = { headerRows };
+	headerRows.forEach((row) => (row.headerOf = table));
+	bodyRows.forEach((row) => (row.bodyOf = table));
+	if (headerRows.length) {
+		headerRows[0].keepTogether = sumOf(headerRows.map((row) => row.height)) + (bodyRows[0]?.height ?? 0);
+	}
+	return [...headerRows, ...bodyRows];
 }
 
 // Borderless table with rules, like drawLineTable() in pdf-generator.js
@@ -591,69 +581,63 @@ function lineTableRows({
 	lineHeight,
 	paddingHorizontal = 4,
 	paddingVertical,
-	headerTextColor,
-	headerRuleColor,
-	headerBottomRuleColor,
-	bodyTextColor,
-	totalRuleColor,
+	headerBottomRule = false,
 	totalRuleThick,
 	emptyHeight,
-	emptyTextColor,
 }) {
 	const columnWidths = columns.map((column) => column.weight * width);
 	const columnX = columnWidths.map((_, index) => x + sumOf(columnWidths.slice(0, index)));
-	const buildRow = (values, { bold, borderTop, borderBottom, colorFor, heightAdjustment = 0 }) => {
+	const buildRow = (values, { bold, borderTop, borderBottom, heightAdjustment = 0 }) => {
 		const cells = values.map((value, index) => ({
 			x: columnX[index],
 			width: columnWidths[index],
 			text: value,
 			size: fontSize,
 			bold,
-			color: colorFor(index),
 			align: columns[index].align,
+			indent: 1,
 			valign: "middle",
 			wrap: true,
 			borderTop,
 			borderBottom,
 		}));
 		const lineCount = Math.max(
-			...cells.map((cell) => estimateLineCount(cell.text, cell.width - paddingHorizontal * 2, fontSize, bold)),
+			...cells.map((cell) => countWrappedLines(cell.text, fontSize, cell.width - paddingHorizontal * 2, bold)),
 		);
 		return { height: lineCount * lineHeight + paddingVertical * 2 + heightAdjustment, cells };
 	};
-	const resultRows = [
+	const headerRows = [
 		buildRow(
 			columns.map((column) => column.label),
 			{
 				bold: false,
-				borderTop: { color: headerRuleColor },
-				borderBottom: headerBottomRuleColor ? { color: headerBottomRuleColor } : undefined,
-				colorFor: () => headerTextColor,
-				heightAdjustment: headerBottomRuleColor ? -2 : 0,
+				borderTop: {},
+				borderBottom: headerBottomRule ? {} : undefined,
+				heightAdjustment: headerBottomRule ? -2 : 0,
 			},
 		),
 	];
+	const resultRows = [];
 	if (rows.length) {
 		rows.forEach((values) =>
-			resultRows.push(buildRow(values, { bold: false, colorFor: (index) => columns[index].color ?? bodyTextColor })),
+			resultRows.push(buildRow(values, { bold: false })),
 		);
 	} else {
 		resultRows.push({
 			height: emptyHeight,
-			cells: [block(x, width, emptyText, { size: fontSize, color: emptyTextColor, align: "center", valign: "middle" })],
+			cells: [block(x, width, emptyText, { size: fontSize, align: "center", valign: "middle" })],
 		});
 	}
 	if (totalRow) {
 		resultRows.push(
 			buildRow(totalRow, {
 				bold: true,
-				borderTop: { color: totalRuleColor, thick: totalRuleThick },
-				colorFor: () => bodyTextColor,
+				borderTop: { thick: totalRuleThick },
 				heightAdjustment: -4,
 			}),
 		);
 	}
-	return resultRows;
+	return markTable(headerRows, resultRows);
 }
 
 // ---- layout to worksheet ----
@@ -665,20 +649,50 @@ function fontFor(cell) {
 		name: FONT_NAME,
 		size: cell.size ?? 10,
 		bold: cell.bold ?? false,
-		color: { argb: `FF${cell.color ?? "000000"}` },
+		color: { argb: "FF000000" },
 	};
 }
 
+const A4_POINTS = { portrait: [PAGE_WIDTH, PAGE_HEIGHT], landscape: [PAGE_HEIGHT, PAGE_WIDTH] };
+
+// Page breaks the same way the PDF generators place them, instead of leaving them to
+// the spreadsheet app: a row (or a keepTogether block) that does not fit goes to the
+// next page, a table header repeats on each new page, and a new page drops leading spacers.
+function paginate(layout) {
+	const paperHeight = A4_POINTS[layout.orientation][1];
+	const pageHeight = paperHeight - layout.margins.top - layout.margins.bottom;
+	const pagedRows = [];
+	let usedHeight = 0;
+	for (const row of layout.rows) {
+		const isSpacer = !row.cells.length;
+		if (isSpacer && usedHeight === 0 && pagedRows.length) continue;
+		if (usedHeight > 0 && usedHeight + (row.keepTogether ?? row.height) > pageHeight) {
+			pagedRows[pagedRows.length - 1].pageBreak = true;
+			usedHeight = 0;
+			if (isSpacer) continue;
+			for (const headerRow of row.bodyOf?.headerRows ?? []) {
+				pagedRows.push({ ...headerRow, keepTogether: undefined });
+				usedHeight += headerRow.height;
+			}
+		}
+		pagedRows.push({ ...row });
+		usedHeight += row.height;
+	}
+	return pagedRows;
+}
+
 function writeWorksheet(layout) {
+	const rows = paginate(layout);
 	const workbook = new ExcelJS.Workbook();
 	const worksheet = workbook.addWorksheet("Report", {
 		views: [{ showGridLines: false }],
 		pageSetup: {
-			paperSize: 9,
+			// A custom width is written after ExcelJS, see setCustomPaperSize()
+			paperSize: layout.pageWidth ? undefined : 9,
 			orientation: layout.orientation,
-			fitToPage: true,
-			fitToWidth: 1,
-			fitToHeight: layout.fitToHeight ?? 0,
+			// 100%, not fit-to-page, so the app prints at the same size the PDF uses
+			fitToPage: false,
+			scale: 100,
 			margins: {
 				left: layout.margins.left / 72,
 				right: layout.margins.right / 72,
@@ -704,17 +718,19 @@ function writeWorksheet(layout) {
 		return sortedEdges.findIndex((candidate) => Math.abs(candidate - target) < 0.02);
 	};
 
-	// One width unit is about 7 pixels, plus 3 pixels of padding
+	// One width unit prints as 5.55 points (measured from a LibreOffice save as PDF).
+	// Dividing by a bit more keeps a full-width sheet just inside the page, so it prints at 100%.
 	worksheet.columns = sortedEdges.slice(1).map((edge, index) => ({
-		width: Math.max(0.5, ((edge - sortedEdges[index]) * (96 / 72) - 3) / 7),
+		width: Math.max(0.1, (edge - sortedEdges[index]) / 5.56),
 	}));
 
 	const borderStyleFor = (rule) => (rule.thick ? "medium" : "thin");
-	const toArgb = (hexColor) => ({ argb: `FF${hexColor}` });
+	const black = { argb: "FF000000" };
 
-	layout.rows.forEach((row, rowIndex) => {
+	rows.forEach((row, rowIndex) => {
 		const rowNumber = rowIndex + 1;
 		worksheet.getRow(rowNumber).height = row.height;
+		if (row.pageBreak) worksheet.getRow(rowNumber).addPageBreak();
 		row.cells.forEach((cell) => {
 			const firstColumn = edgeIndex(cell.x) + 1;
 			const lastColumn = edgeIndex(cell.x + cell.width);
@@ -734,13 +750,12 @@ function writeWorksheet(layout) {
 				textRotation: cell.rotate ?? 0,
 				indent: cell.indent ?? 0,
 			};
-			if (cell.fill) target.fill = { type: "pattern", pattern: "solid", fgColor: toArgb(cell.fill) };
 			const border = {};
 			if (cell.border) {
-				BORDER_SIDES.forEach((key) => (border[key] = { style: "thin", color: toArgb(cell.border) }));
+				BORDER_SIDES.forEach((key) => (border[key] = { style: "thin", color: black }));
 			}
-			if (cell.borderTop) border.top = { style: borderStyleFor(cell.borderTop), color: toArgb(cell.borderTop.color) };
-			if (cell.borderBottom) border.bottom = { style: borderStyleFor(cell.borderBottom), color: toArgb(cell.borderBottom.color) };
+			if (cell.borderTop) border.top = { style: borderStyleFor(cell.borderTop), color: black };
+			if (cell.borderBottom) border.bottom = { style: borderStyleFor(cell.borderBottom), color: black };
 			if (Object.keys(border).length) target.border = border;
 		});
 	});
@@ -750,18 +765,20 @@ function writeWorksheet(layout) {
 // ---- delivery order ----
 
 function deliveryOrderLayout(data = {}) {
-	const palette = { ...BASE_PALETTE, total: toHex(COLORS.total) };
 	const order = normalizeDeliveryOrder(data);
 	const { company, customer, deliverTo, items, hasTrolley, trolleyQuantity, trolleyIds } = order;
 	const labels = REPORT_TEXT.deliveryOrder;
-	const totalWeight = `${formatNumber(order.totalWeight)} ${order.weightUnit}`;
+	const totalWeight = hasValue(order.totalWeight) ? `${formatNumber(order.totalWeight)} ${order.weightUnit}` : NOT_AVAILABLE;
+	const heightOf = (rows) => sumOf(rows.map((row) => row.height));
 
+	// Distances and sizes below follow generateDeliveryOrderPdf
 	const margins = { top: 40, right: 36, bottom: 40, left: 36 };
 	const contentWidth = PAGE_WIDTH - margins.left - margins.right;
 	const infoWidth = 210;
 	const infoX = contentWidth - infoWidth;
 	const companyWidth = contentWidth - infoWidth - 16;
 
+	// Header: company name and address on the left, title and info table on the right
 	const infoRows = tableRows({
 		x: infoX,
 		columns: [{ width: 76 }, { width: 134 }],
@@ -770,47 +787,49 @@ function deliveryOrderLayout(data = {}) {
 			{ cells: [{ text: "Date", bold: true }, formatLongDate(order.date)] },
 			{ cells: [{ text: "Driver", bold: true }, order.driver] },
 			{ cells: [{ text: "Total Weight", bold: true }, totalWeight] },
+			{ cells: [{ text: "Servicing", bold: true }, order.servicing] },
 		],
 		fontSize: 8.5,
 		minHeight: 18,
-		padding: 4,
-		borderColor: palette.line,
-		textColor: palette.ink,
 	});
-	const addressHeight = estimateLineCount(company.address, companyWidth, 9, false) * 12 + 3;
-	const infoHeight = sumOf(infoRows.map((row) => row.height));
-	const addressOverflow = Math.max(0, addressHeight - infoHeight);
-	infoRows[0].cells.push(
-		block(0, companyWidth, company.address, {
-			size: 9,
-			color: palette.muted,
-			rowSpan: infoRows.length + (addressOverflow ? 1 : 0),
-			valign: "top",
-		}),
+	const headerRows = [
+		{ height: 26, cells: [block(infoX, infoWidth, labels.title, { size: 16, bold: true, align: "right" })] },
+		...infoRows,
+	];
+	const infoBottom = heightOf(headerRows);
+	const nameSize = fitFontSize(company.name, 16, 8, companyWidth, 3);
+	const nameHeight = countWrappedLines(company.name, nameSize, companyWidth, true) * nameSize * 1.3;
+	if (infoBottom < nameHeight + 3) headerRows.push(spacer(nameHeight + 3 - infoBottom));
+	// Merged cells follow row edges, so the address starts at the first row edge below the name
+	let nameRowCount = 1;
+	while (heightOf(headerRows.slice(0, nameRowCount)) < nameHeight + 3) nameRowCount++;
+	const addressBottom = heightOf(headerRows.slice(0, nameRowCount)) + countWrappedLines(company.address, 9, companyWidth, false) * 12;
+	if (addressBottom > heightOf(headerRows)) headerRows.push(spacer(addressBottom - heightOf(headerRows)));
+	headerRows[0].cells.unshift(
+		block(0, companyWidth, company.name, { size: nameSize, bold: true, rowSpan: nameRowCount }),
 	);
-	if (addressOverflow) infoRows.push(spacer(addressOverflow));
+	headerRows[nameRowCount].cells.unshift(
+		block(0, companyWidth, company.address, { size: 9, rowSpan: headerRows.length - nameRowCount }),
+	);
+	// The rule sits 8 below the address or 4 below the info table, whichever is lower
+	const ruleHeight = Math.max(addressBottom + 8, infoBottom + 4) - heightOf(headerRows);
 
+	// Bill To and Deliver To boxes
 	const boxWidth = (contentWidth - 10) / 2;
 	const boxX = boxWidth + 10;
-	const boxPartsFor = (party) => [
-		{ text: "\n", size: 8 },
-		{ text: party.name, bold: true, size: 10, color: palette.ink },
-		{ text: `\n${party.address}`, size: 9, color: palette.muted },
-	];
+	const boxInnerWidth = boxWidth - 20;
+	const deliverNameSize = fitFontSize(deliverTo.name, 10, 7, boxInnerWidth, 2);
+	const addressLinesHeight = (address) => countWrappedLines(address, 9, boxInnerWidth, false) * 12;
 	const boxHeight =
 		Math.max(
-			...[customer, deliverTo].map(
-				(party) =>
-					estimateLineCount(party.name, boxWidth - 20, 10, true) * 13 +
-					estimateLineCount(party.address, boxWidth - 20, 9, false) * 12,
-			),
+			addressLinesHeight(customer.address),
+			10 + countWrappedLines(deliverTo.name, deliverNameSize, boxInnerWidth, true) * deliverNameSize * 1.3 + 6 + addressLinesHeight(deliverTo.address),
 		) + 20;
-	const boxFor = (x, party) =>
-		block(x, boxWidth, "", { parts: boxPartsFor(party), border: palette.line, valign: "top", wrap: true, indent: 1 });
-	const headingStyle = { size: 9, bold: true, color: palette.muted };
+	const boxFor = (x, parts) => block(x, boxWidth, "", { parts: [{ text: "\n", size: 8 }, ...parts], border: true, valign: "top", indent: 1 });
+	const headingStyle = { size: 9, bold: true };
 
-	const attentionTextWidth = 58;
-	const attentionX = (contentWidth - (attentionTextWidth + 6 + 220)) / 2;
+	const attentionLabelWidth = measureTextWidth(labels.attention, 9, true);
+	const attentionX = (contentWidth - (attentionLabelWidth + 6 + 220)) / 2;
 
 	const itemTableRows = tableRows({
 		columns: [
@@ -831,99 +850,84 @@ function deliveryOrderLayout(data = {}) {
 					{ text: formatNumber(order.totalQuantity), align: "right", bold: true },
 					{ text: order.quantityUnit, align: "center", bold: true },
 				],
-				backgroundColor: palette.total,
 			},
 		],
 		fontSize: 8.8,
 		headerFontSize: 8,
 		minHeight: 24,
-		borderColor: palette.line,
-		textColor: palette.ink,
-		headerFill: palette.soft,
 	});
 
-	const signatureWidth = (contentWidth - 28) / 2;
-	const signatureX = signatureWidth + 28;
-	const trolleyLabel = (text) => block(0, 105, text, { size: 9, bold: true, color: palette.ink });
-	const trolleyValue = (text) => block(105, signatureWidth - 105, text, { size: 9, color: palette.muted });
-	const signatureLine = (label) => ({
-		height: 12,
-		cells: [
-			block(signatureX, 36, label, { size: 7.5, bold: true, color: palette.ink }),
-			block(signatureX + 36, signatureWidth - 36, "", { borderBottom: { color: palette.line } }),
-		],
-	});
+	// Trolley details on the left, signature lines on the right, 25 apart
+	const columnWidth = (contentWidth - 30) / 2;
+	const signatureX = columnWidth + 30;
+	const signatureLabels = [labels.receivedBy, labels.name, labels.date, labels.time];
+	const signatureLabelWidth = Math.max(...signatureLabels.map((label) => measureTextWidth(label, 9, true)));
+	const lineX = signatureX + signatureLabelWidth + 4;
+	const trolleyCells = [
+		[labels.trolleyQuantity, numberOrNotAvailable(trolleyQuantity)],
+		[labels.trolleyIds, textOrNotAvailable(trolleyIds)],
+	];
+	const signatureRows = signatureLabels.flatMap((label, index) => [
+		{
+			height: 10,
+			cells: [
+				...(hasTrolley && trolleyCells[index]
+					? [
+							block(0, 105, trolleyCells[index][0], { size: 9, bold: true, rowSpan: 2 }),
+							block(105, columnWidth - 105, trolleyCells[index][1], { size: 9, rowSpan: 2 }),
+						]
+					: []),
+				block(signatureX, signatureLabelWidth + 4, label, { size: 9, bold: true, wrap: false }),
+				block(lineX, signatureX + columnWidth - lineX, "", { borderBottom: {} }),
+			],
+		},
+		spacer(15),
+	]);
+	signatureRows[0].keepTogether = signatureLabels.length * 25 + 24;
 
+	const notice = labels.notice;
 	return {
 		orientation: "portrait",
 		margins,
 		rows: [
-			{
-				height: 24,
-				cells: [
-					block(0, companyWidth, company.name, { size: 16, bold: true, color: palette.brand }),
-					block(infoX, infoWidth, labels.title, { size: 16, bold: true, color: palette.brand, align: "right" }),
-				],
-			},
-			...infoRows,
-			ruleRow(contentWidth, palette.brand, true, 6),
-			spacer(14),
-			{
-				height: 14,
-				cells: [
-					block(0, boxWidth, labels.billTo, headingStyle),
-					block(boxX, boxWidth, labels.deliverTo, headingStyle),
-				],
-			},
-			{ height: boxHeight, cells: [boxFor(0, customer), boxFor(boxX, deliverTo)] },
-			spacer(14),
-			{
-				height: 14,
-				cells: [
-					block(attentionX, attentionTextWidth, labels.attention, { size: 9, bold: true, color: palette.ink }),
-					block(attentionX + attentionTextWidth + 6, 220, "", { borderBottom: { color: palette.line } }),
-				],
-			},
-			spacer(14),
-			{ height: 14, cells: [block(0, contentWidth, labels.itemsHeading, headingStyle)] },
-			...itemTableRows,
-			spacer(14),
-			{
-				height: 34,
-				cells: [
-					block(
-						0,
-						contentWidth,
-						labels.notice,
-						{ size: 8, color: palette.ink },
-					),
-				],
-			},
-			spacer(10),
+			...headerRows,
+			ruleRow(contentWidth, ruleHeight),
+			spacer(16),
 			{
 				height: 15,
-				cells: [
-					...(hasTrolley ? [trolleyLabel(labels.trolleyQuantity), trolleyValue(formatNumber(trolleyQuantity))] : []),
-					block(signatureX, signatureWidth, labels.receivedBy, { size: 9, bold: true, color: palette.ink }),
-				],
+				keepTogether: boxHeight + 56,
+				cells: [block(0, boxWidth, labels.billTo, headingStyle), block(boxX, boxWidth, labels.deliverTo, headingStyle)],
 			},
 			{
-				height: 21,
+				height: boxHeight,
 				cells: [
-					...(hasTrolley ? [trolleyLabel(labels.trolleyIds), trolleyValue(trolleyIds || "-")] : []),
-					block(signatureX, signatureWidth, "", { borderBottom: { color: palette.line } }),
+					boxFor(0, [{ text: customer.address, size: 9 }]),
+					boxFor(boxX, [
+						{ text: `${deliverTo.name}\n`, bold: true, size: deliverNameSize },
+						{ text: deliverTo.address, size: 9 },
+					]),
 				],
 			},
-			spacer(6),
-			signatureLine(labels.name),
-			signatureLine(labels.date),
-			signatureLine(labels.time),
+			spacer(16),
 			{
-				height: 12,
-				cells: [block(signatureX, signatureWidth, labels.chop, { size: 7.5, bold: true, color: palette.ink })],
+				height: 10,
+				cells: [
+					block(attentionX, attentionLabelWidth + 6, labels.attention, { size: 9, bold: true, wrap: false }),
+					block(attentionX + attentionLabelWidth + 6, 220, "", { borderBottom: {} }),
+				],
 			},
-			spacer(8),
-			generatedOnRow(contentWidth, `Generated on ${formatLocaleStamp()}`, palette.muted),
+			spacer(24),
+			{ height: 15, cells: [block(0, contentWidth, labels.itemsHeading, headingStyle)] },
+			...itemTableRows,
+			spacer(16),
+			{
+				height: countWrappedLines(notice, 8, contentWidth, false) * 11,
+				keepTogether: 50,
+				cells: [block(0, contentWidth, notice, { size: 8 })],
+			},
+			spacer(24),
+			...signatureRows,
+			{ height: 12, cells: [block(signatureX, columnWidth, labels.chop, { size: 9, bold: true })] },
 		],
 	};
 }
@@ -931,7 +935,6 @@ function deliveryOrderLayout(data = {}) {
 // ---- billing ----
 
 function billingLayout(data = {}) {
-	const palette = { ...BASE_PALETTE, ...paletteFrom(COLORS.billing) };
 	const billing = normalizeBilling(data);
 	const { deliveries, deliveryCount, items, summary, taxLabel, monthRange } = billing;
 	const labels = REPORT_TEXT.billing;
@@ -939,6 +942,10 @@ function billingLayout(data = {}) {
 	const dayWidth = 28;
 	const margins = { top: 28, right: 24, bottom: 28, left: 24 };
 	const contentWidth = 412 + deliveryCount * dayWidth;
+	// Like the PDF: the page is as wide as the table needs (at least A4 landscape),
+	// and the title, rule and footer span the whole page
+	const pageWidth = Math.max(PAGE_HEIGHT, contentWidth + margins.left + margins.right);
+	const pageContentWidth = pageWidth - margins.left - margins.right;
 	const columns = [
 		{ width: 22, align: "center", headerAlign: "center" },
 		{ width: 108 },
@@ -958,7 +965,6 @@ function billingLayout(data = {}) {
 						{ text: row.label, span: 5, bold: true },
 						...[...row.perDay, ...row.totals].map((text) => ({ text, align: "right", bold: true })),
 					],
-					backgroundColor: palette[row.key],
 				})),
 			]
 		: [{ cells: [{ text: labels.noItems, span: deliveryCount + 8, align: "center" }], minHeight: 30 }];
@@ -966,24 +972,23 @@ function billingLayout(data = {}) {
 	const blankLeading = ["", "", "", "", ""];
 	const blankTrailing = ["", "", ""];
 	return {
-		// The PDF page is wider than A4, so Excel scales it to one page wide
 		orientation: "landscape",
+		pageWidth: pageWidth > PAGE_HEIGHT ? pageWidth : undefined,
 		margins,
 		rows: [
-			textRow(22, contentWidth, billing.reportTitle, { size: 16, bold: true, color: palette.brand }),
-			textRow(16, contentWidth, billing.hotelName, { size: 11, bold: true, color: palette.ink }),
+			textRow(22, pageContentWidth, billing.reportTitle, { size: 16, bold: true }),
+			textRow(16, pageContentWidth, billing.hotelName, { size: 11, bold: true }),
 			{
 				height: 14,
 				cells: [
 					block(
 						0,
-						contentWidth,
+						pageContentWidth,
 						`${billing.department}  |  From ${formatDayMonthYear(monthRange.from)} To ${formatDayMonthYear(monthRange.to)}`,
-						{ size: 9, color: palette.muted },
+						{ size: 9, borderBottom: { thick: true } },
 					),
 				],
 			},
-			ruleRow(contentWidth, palette.brand, true, 8),
 			spacer(12),
 			...tableRows({
 				columns,
@@ -1009,13 +1014,10 @@ function billingLayout(data = {}) {
 				headerFontSize: 5,
 				minHeight: 18,
 				headerMinHeight: 14,
-				padding: 2,
-				borderColor: palette.line,
-				textColor: palette.ink,
-				headerFill: palette.header,
+				lineHeight: 7,
 			}),
 			spacer(8),
-			generatedOnRow(contentWidth, `Generated on ${formatDateTime(billing.generatedOn)}`, palette.muted),
+			generatedOnRow(pageContentWidth, `Generated on ${formatDateTime(billing.generatedOn)}`),
 		],
 	};
 }
@@ -1023,7 +1025,6 @@ function billingLayout(data = {}) {
 // ---- daily summary ----
 
 function dailyLayout(data = {}) {
-	const palette = BASE_PALETTE;
 	const daily = normalizeDaily(data);
 	const items = daily.items;
 	const labels = REPORT_TEXT.daily;
@@ -1034,10 +1035,14 @@ function dailyLayout(data = {}) {
 		orientation: "portrait",
 		margins,
 		rows: [
-			textRow(22, contentWidth, daily.reportTitle, { size: 16, bold: true, color: palette.brand }),
-			textRow(16, contentWidth, daily.hotelName, { size: 11, bold: true, color: palette.ink }),
-			textRow(12, contentWidth, formatLongDate(daily.date), { size: 9, color: palette.muted }),
-			ruleRow(contentWidth, palette.brand, true, 12),
+			fittedHeadingRow(daily.reportTitle, contentWidth, { maxSize: 16, minSize: 9, maxLines: 2 }),
+			spacer(4),
+			fittedHeadingRow(daily.hotelName, contentWidth, { maxSize: 11, minSize: 7, maxLines: 2 }),
+			spacer(4),
+			{
+				height: 14,
+				cells: [block(0, contentWidth, formatLongDate(daily.date), { size: 9, borderBottom: { thick: true } })],
+			},
 			spacer(14),
 			...tableRows({
 				columns: [
@@ -1057,12 +1062,9 @@ function dailyLayout(data = {}) {
 				minHeight: 26,
 				headerMinHeight: 22,
 				padding: 6,
-				borderColor: palette.line,
-				textColor: palette.ink,
-				headerFill: palette.header,
 			}),
 			spacer(6),
-			generatedOnRow(contentWidth, `Generated on ${formatLocaleStamp()}`, palette.muted),
+			generatedOnRow(contentWidth, `Generated on ${formatLocaleStamp(daily.generatedOn)}`),
 		],
 	};
 }
@@ -1070,7 +1072,6 @@ function dailyLayout(data = {}) {
 // ---- non-movement (inventory aging) ----
 
 function nonMovementLayout(data = {}) {
-	const palette = { ...BASE_PALETTE, white: toHex(COLORS.white) };
 	const report = normalizeNonMovement(data);
 	const items = report.items;
 	const labels = REPORT_TEXT.nonMovement;
@@ -1086,35 +1087,33 @@ function nonMovementLayout(data = {}) {
 		if (item.customer !== currentCustomer) {
 			currentCustomer = item.customer;
 			bodyRows.push({
-				cells: [{ text: `Customer: ${currentCustomer}`, span: 4, bold: true, color: palette.brand, fill: palette.soft }],
+				cells: [{ text: `Customer: ${currentCustomer}`, span: 4, bold: true }],
 				minHeight: 20,
 			});
 		}
-		bodyRows.push({
-			cells: agingItemCells(item),
-			backgroundColor: palette.white,
-		});
+		bodyRows.push({ cells: agingItemCells(item) });
 	}
-	const headerStyle = { bold: true, color: palette.ink, fill: palette.soft };
+	const headerStyle = { bold: true };
 	return {
 		orientation: "portrait",
 		margins,
 		rows: [
-			textRow(22, contentWidth, report.reportTitle, { size: 16, bold: true, color: palette.ink }),
-			textRow(16, contentWidth, report.hotelName, { size: 11, bold: true, color: palette.ink }),
+			fittedHeadingRow(report.reportTitle, contentWidth, { maxSize: 16, minSize: 9, maxLines: 2 }),
+			spacer(4),
+			fittedHeadingRow(report.hotelName, contentWidth, { maxSize: 11, minSize: 7, maxLines: 2 }),
 			spacer(16),
 			...tableRows({
 				columns: [{ width: firstColumnWidth }, agingColumn, agingColumn, agingColumn],
 				headerRows: [
 					[
 						{ text: labels.item, align: "center", ...headerStyle },
-						{ text: labels.daysSinceLastSeen, span: 2, align: "center", ...headerStyle },
+						{ text: labels.daysSinceLastSeen, span: 3, align: "center", ...headerStyle },
 					],
 					[
-						{ text: "", fill: palette.soft },
+						"",
 						{ text: labels.agingHeaders[0], align: "left", ...headerStyle },
 						{ text: labels.agingHeaders[1], align: "left", ...headerStyle },
-						{ text: labels.agingHeaders[2], align: "center", ...headerStyle },
+						{ text: labels.agingHeaders[2], align: "left", ...headerStyle },
 					],
 				],
 				rows: bodyRows.length
@@ -1125,12 +1124,9 @@ function nonMovementLayout(data = {}) {
 				minHeight: 28,
 				headerMinHeight: 20,
 				padding: 6,
-				borderColor: palette.line,
-				textColor: palette.ink,
-				headerFill: palette.soft,
 			}),
 			spacer(6),
-			generatedOnRow(contentWidth, `Generated on ${formatLocaleStamp(report.generatedOn)}`, palette.muted),
+			generatedOnRow(contentWidth, `Generated on ${formatLocaleStamp(report.generatedOn)}`),
 		],
 	};
 }
@@ -1138,7 +1134,6 @@ function nonMovementLayout(data = {}) {
 // ---- service summary (linen delivery orders) ----
 
 function serviceSummaryLayout(data = {}) {
-	const palette = BASE_PALETTE;
 	const report = normalizeServiceSummary(data);
 	const orders = report.orders;
 	const labels = REPORT_TEXT.serviceSummary;
@@ -1152,13 +1147,12 @@ function serviceSummaryLayout(data = {}) {
 			{
 				height: 21,
 				cells: [
-					block(0, titleWidth, labels.title, { size: 16, bold: true, color: palette.brand }),
-					block(titleWidth, contentWidth - titleWidth, `Generated On ${formatDateTime()}`, { size: 8, color: palette.muted, align: "right" }),
+					block(0, titleWidth, labels.title, { size: 16, bold: true }),
+					block(titleWidth, contentWidth - titleWidth, `Generated On ${formatDateTime(report.generatedOn)}`, { size: 8, align: "right" }),
 				],
 			},
-			textRow(16, titleWidth, report.hotelName, { size: 11, bold: true, color: palette.ink }),
-			textRow(15, titleWidth, `From ${report.from} To ${report.to}`, { size: 9, color: palette.muted }),
-			spacer(15),
+			textRow(16, titleWidth, report.hotelName, { size: 11, bold: true }),
+			textRow(15, titleWidth, `From ${report.from} To ${report.to}`, { size: 9 }),
 			...tableRows({
 				columns: [
 					{ width: 65, headerAlign: "center" },
@@ -1180,9 +1174,6 @@ function serviceSummaryLayout(data = {}) {
 				minHeight: 28,
 				headerMinHeight: 24,
 				padding: 4,
-				borderColor: palette.line,
-				textColor: palette.ink,
-				headerFill: palette.header,
 			}),
 		],
 	};
@@ -1191,7 +1182,6 @@ function serviceSummaryLayout(data = {}) {
 // ---- movement summary (rewash report) ----
 
 function movementSummaryLayout(data = {}) {
-	const palette = paletteFrom(COLORS.movement);
 	const report = normalizeMovementSummary(data);
 	const { currency, orders, items, rewashItems, totals } = report;
 	const labels = REPORT_TEXT.movementSummary;
@@ -1205,7 +1195,7 @@ function movementSummaryLayout(data = {}) {
 
 	const headingRow = (text, withRule) => ({
 		height: 14,
-		cells: [block(0, contentWidth, text, { size: 9, bold: true, color: palette.ink, borderBottom: withRule ? { color: palette.rule } : undefined })],
+		cells: [block(0, contentWidth, text, { size: 9, bold: true, borderBottom: withRule ? {} : undefined })],
 	});
 	const lineTable = (columns, tableRowsValues, totalRow, emptyText) =>
 		lineTableRows({
@@ -1218,14 +1208,9 @@ function movementSummaryLayout(data = {}) {
 			fontSize: 9,
 			lineHeight: 11,
 			paddingVertical: 8,
-			headerTextColor: palette.ink,
-			headerRuleColor: palette.headerRule,
-			headerBottomRuleColor: palette.strong,
-			bodyTextColor: palette.ink,
-			totalRuleColor: palette.strong,
+			headerBottomRule: true,
 			totalRuleThick: true,
 			emptyHeight: 28,
-			emptyTextColor: palette.muted,
 		});
 	const lineColumns = [
 		{ label: labels.lineHeaders[0], weight: 0.38, align: "left" },
@@ -1242,11 +1227,10 @@ function movementSummaryLayout(data = {}) {
 			{
 				height: 14,
 				cells: [
-					block(6, 154, `${report.reportTitle}:`, { size: 10, color: palette.ink }),
-					block(valueX, contentWidth - valueX - generatedWidth, formatWordDate(report.reportDate), { size: 10, bold: true, color: palette.ink }),
+					block(6, 154, `${report.reportTitle}:`, { size: 10 }),
+					block(valueX, contentWidth - valueX - generatedWidth, formatWordDate(report.reportDate), { size: 10, bold: true }),
 					block(contentWidth - generatedWidth, generatedWidth, `Generated On ${formatDateTime(report.generatedOn)}`, {
 						size: 10,
-						color: palette.ink,
 						align: "right",
 					}),
 				],
@@ -1255,8 +1239,8 @@ function movementSummaryLayout(data = {}) {
 			{
 				height: 20,
 				cells: [
-					block(6, 154, labels.hotel, { size: 10, color: palette.ink, valign: "bottom" }),
-					block(valueX, contentWidth - valueX, report.hotelName, { size: 14, bold: true, color: palette.ink }),
+					block(6, 154, labels.hotel, { size: 10, valign: "bottom" }),
+					block(valueX, contentWidth - valueX, report.hotelName, { size: 14, bold: true }),
 				],
 			},
 			spacer(18),
@@ -1272,9 +1256,9 @@ function movementSummaryLayout(data = {}) {
 				rows: [
 					{
 						cells: [
-							formatOrDash(totals.totalOrders, formatInteger),
-							formatOrDash(totals.totalQty, formatInteger),
-							formatOrDash(totals.totalValue, formatMoney),
+							formatOrNotAvailable(totals.totalOrders, formatInteger),
+							formatOrNotAvailable(totals.totalQty, formatInteger),
+							formatOrNotAvailable(totals.totalValue, formatMoney),
 						],
 					},
 				],
@@ -1282,9 +1266,6 @@ function movementSummaryLayout(data = {}) {
 				headerFontSize: 9,
 				minHeight: 24,
 				headerMinHeight: 18,
-				borderColor: palette.boxBorder,
-				textColor: palette.ink,
-				headerFill: palette.headerFill,
 				headerBold: false,
 			}),
 			spacer(22),
@@ -1292,7 +1273,7 @@ function movementSummaryLayout(data = {}) {
 			spacer(8),
 			...lineTable(
 				[
-					{ label: labels.orderHeaders[0], weight: 0.45, align: "left", color: palette.muted },
+					{ label: labels.orderHeaders[0], weight: 0.45, align: "left" },
 					{ label: labels.orderHeaders[1], weight: 0.15, align: "right" },
 					{ label: `Amount (${currency}) (Exclude Tax)`, weight: 0.4, align: "right" },
 				],
@@ -1320,7 +1301,6 @@ function movementSummaryLayout(data = {}) {
 // ---- weight summary ----
 
 function weightSummaryLayout(data = {}) {
-	const palette = paletteFrom(COLORS.weight);
 	const report = normalizeWeightSummary(data);
 	const { driver, items } = report;
 	const labels = REPORT_TEXT.weightSummary;
@@ -1329,14 +1309,14 @@ function weightSummaryLayout(data = {}) {
 	const contentWidth = PAGE_HEIGHT - margins.left - margins.right;
 	const titleWidth = contentWidth * 0.7;
 	const columns = [
-		{ label: labels.headers[0], weight: 0.08, align: "left", color: palette.muted },
-		{ label: labels.headers[1], weight: 0.1, align: "left", color: palette.muted },
-		{ label: labels.headers[2], weight: 0.31, align: "left", color: palette.ink },
-		{ label: labels.headers[3], weight: 0.08, align: "left", color: palette.ink },
-		{ label: labels.headers[4], weight: 0.1, align: "left", color: palette.ink },
-		{ label: labels.headers[5], weight: 0.11, align: "left", color: palette.ink },
-		{ label: labels.headers[6], weight: 0.13, align: "right", color: palette.ink },
-		{ label: labels.headers[7], weight: 0.09, align: "right", color: palette.ink },
+		{ label: labels.headers[0], weight: 0.08, align: "left" },
+		{ label: labels.headers[1], weight: 0.1, align: "left" },
+		{ label: labels.headers[2], weight: 0.31, align: "left" },
+		{ label: labels.headers[3], weight: 0.08, align: "left" },
+		{ label: labels.headers[4], weight: 0.1, align: "left" },
+		{ label: labels.headers[5], weight: 0.11, align: "left" },
+		{ label: labels.headers[6], weight: 0.13, align: "right" },
+		{ label: labels.headers[7], weight: 0.09, align: "right" },
 	];
 	return {
 		orientation: "landscape",
@@ -1345,36 +1325,30 @@ function weightSummaryLayout(data = {}) {
 			{
 				height: 24,
 				cells: [
-					block(0, titleWidth, report.reportTitle, { size: 17, bold: true, color: palette.ink }),
+					block(0, titleWidth, report.reportTitle, { size: 17, bold: true }),
 					block(titleWidth, contentWidth - titleWidth, `Generated On ${formatDateTime(report.generatedOn)}`, {
 						size: 8,
-						color: palette.ink,
 						align: "right",
 					}),
 				],
 			},
-			textRow(14, contentWidth, driver, { size: 10, bold: true, color: palette.ink }),
+			textRow(14, contentWidth, driver, { size: 10, bold: true }),
 			{
 				height: 12,
-				cells: [block(0, contentWidth, `From ${formatDayMonthYear(report.fromDate)} To ${formatDayMonthYear(report.toDate)}`, { size: 7.5, bold: true, color: palette.ink })],
+				cells: [block(0, contentWidth, `From ${formatDayMonthYear(report.fromDate)} To ${formatDayMonthYear(report.toDate)}`, { size: 7.5, bold: true })],
 			},
 			spacer(14),
 			...lineTableRows({
 				width: contentWidth,
 				columns,
-				rows: items.map((item) => weightItemCells(item, driver)),
+				rows: items.map((item) => weightItemCells(item)),
 				totalRow: weightTotalCells(report.totalGrossWeight),
 				emptyText: labels.noDeliveries,
 				fontSize: 7.5,
 				lineHeight: 9.5,
 				paddingVertical: 5.5,
-				headerTextColor: palette.headerText,
-				headerRuleColor: palette.headerRule,
-				bodyTextColor: palette.ink,
-				totalRuleColor: palette.strong,
 				totalRuleThick: true,
 				emptyHeight: 26,
-				emptyTextColor: palette.muted,
 			}),
 		],
 	};
@@ -1383,9 +1357,6 @@ function weightSummaryLayout(data = {}) {
 // ---- qc torn and discard ----
 
 // Sheet is about as wide as the A4 landscape page is, so one page print fills the width
-const QC_WIDTHS = { number: 24, item: 130, kind: 48, day: 26, total: 40 };
-const QC_ROW_HEIGHT = 12;
-
 // Totals come from the data, nothing is summed here
 function normalizeQc(data = {}) {
 	const days = asArray(data.days);
@@ -1395,13 +1366,13 @@ function normalizeQc(data = {}) {
 		reportTitle: data.reportTitle ?? "LC TORN & DISCARD",
 		dateText: startDate
 			? `${startDate.getDate()} ${startDate.toLocaleString("en-GB", { month: "long" })}, ${startDate.getFullYear()}`
-			: "",
+			: NOT_AVAILABLE,
 		dayLabels: days.map((day) => {
 			const date = toDate(day);
-			return date ? `${date.getDate()}-${MONTH_NAMES[date.getMonth()]}-${String(date.getFullYear()).slice(-2)}` : "-";
+			return date ? `${date.getDate()}-${MONTH_NAMES[date.getMonth()]}-${String(date.getFullYear()).slice(-2)}` : NOT_AVAILABLE;
 		}),
 		rows: asArray(data.items).map((item) => ({
-			item: item.item ?? "-",
+			item: textOrNotAvailable(item.item),
 			torn: countsOf(item.torn),
 			discard: countsOf(item.discard),
 			total: toNumber(item.total),
@@ -1411,68 +1382,80 @@ function normalizeQc(data = {}) {
 	};
 }
 
+// Sizes follow generateQcReport.ts: fixed side columns, day columns share the rest of the
+// A4 landscape width, and rows shrink (14 down to 8) so the table fits one page
+const QC_SIZES = { margin: 24, headerHeight: 40, number: 20, item: 110, kind: 42, total: 34, maxRowHeight: 14, minRowHeight: 8 };
+
 function qcLayout(data = {}) {
 	const report = normalizeQc(data);
-	const palette = BASE_PALETTE;
-	const margins = { top: 28, right: 24, bottom: 28, left: 24 };
-	const { number, item, kind, day, total } = QC_WIDTHS;
+	const { margin, headerHeight, number, item, kind, total, maxRowHeight, minRowHeight } = QC_SIZES;
+	const margins = { top: margin, right: margin, bottom: margin, left: margin };
+	const contentWidth = PAGE_HEIGHT - margin * 2;
 	const dayColumns = report.dayLabels.length;
-	const contentWidth = number + item + kind + day * dayColumns + total;
+	const day = (contentWidth - number - item - kind - total) / Math.max(dayColumns, 1);
 	const dayX = (index) => number + item + kind + day * index;
 	const totalX = dayX(dayColumns);
+
+	const titleRows = [
+		{ text: report.reportTitle, size: 16 },
+		{ text: report.dateText, size: 11 },
+	]
+		.filter(({ text }) => text)
+		.map(({ text, size }) => ({ height: size * 1.3 + 4, cells: [block(0, contentWidth, text, { size, bold: true })] }));
+	const titleHeight = sumOf(titleRows.map((row) => row.height)) + 8;
+	const rowCount = report.rows.length * 2 + 1;
+	const rowHeight = Math.min(maxRowHeight, Math.max(minRowHeight, (PAGE_WIDTH - margin * 2 - titleHeight - headerHeight) / rowCount));
+	const fontSize = Math.min(7.5, rowHeight - 3);
+
 	const cell = (x, width, text, style = {}) =>
-		block(x, width, text, { size: 8, align: "center", valign: "middle", color: palette.ink, border: palette.line, ...style });
-	const header = { bold: true, fill: palette.header };
-	const tornStyle = { fill: palette.soft };
+		block(x, width, text, { size: fontSize, align: "center", valign: "middle", border: true, ...style });
+	const header = { bold: true };
+	const headerRow = {
+		height: headerHeight,
+		cells: [
+			cell(0, number, "NO", header),
+			cell(number, item, "ITEM", header),
+			cell(number + item, kind, "", header),
+			...report.dayLabels.map((label, dayIndex) =>
+				cell(dayX(dayIndex), day, label, { ...header, size: Math.min(5.5, day * 0.3), rotate: 90, wrap: false }),
+			),
+			cell(totalX, total, "TOTAL", header),
+		],
+	};
 	const itemRows = report.rows.flatMap((row, index) => [
 		{
-			height: QC_ROW_HEIGHT,
+			height: rowHeight,
+			// The two rows of an item share merged cells, so they stay on one page
+			keepTogether: rowHeight * 2,
 			cells: [
 				cell(0, number, index + 1, { rowSpan: 2 }),
 				cell(number, item, row.item, { rowSpan: 2 }),
-				cell(number + item, kind, "TORN", { ...tornStyle, bold: true }),
-				...row.torn.map((value, dayIndex) => cell(dayX(dayIndex), day, value || "", tornStyle)),
-				cell(totalX, total, row.total, { rowSpan: 2, bold: true, size: 10, color: palette.brand }),
+				cell(number + item, kind, "TORN", { bold: true }),
+				...row.torn.map((value, dayIndex) => cell(dayX(dayIndex), day, value || "")),
+				cell(totalX, total, row.total, { rowSpan: 2, bold: true, size: fontSize + 1.5 }),
 			],
 		},
 		{
-			height: QC_ROW_HEIGHT,
+			height: rowHeight,
 			cells: [
 				cell(number + item, kind, "DISCARD", { bold: true }),
 				...row.discard.map((value, dayIndex) => cell(dayX(dayIndex), day, value || "")),
 			],
 		},
 	]);
+	const totalRow = {
+		height: rowHeight,
+		cells: [
+			cell(0, number + item + kind, "TOTAL", header),
+			...report.totalPerDay.map((value, dayIndex) => cell(dayX(dayIndex), day, value, header)),
+			cell(totalX, total, report.total, header),
+		],
+	};
 
 	return {
 		orientation: "landscape",
-		// Prints on one page
-		fitToHeight: 1,
 		margins,
-		rows: [
-			textRow(22, contentWidth, report.reportTitle, { size: 16, bold: true, color: palette.ink }),
-			...(report.dateText ? [textRow(16, contentWidth, report.dateText, { size: 11, bold: true, color: palette.ink })] : []),
-			spacer(8),
-			{
-				height: 48,
-				cells: [
-					cell(0, number, "NO", header),
-					cell(number, item, "ITEM", header),
-					cell(number + item, kind, "", header),
-					...report.dayLabels.map((label, dayIndex) => cell(dayX(dayIndex), day, label, { ...header, size: 8, rotate: 90, wrap: false })),
-					cell(totalX, total, "TOTAL", header),
-				],
-			},
-			...itemRows,
-			{
-				height: QC_ROW_HEIGHT,
-				cells: [
-					cell(0, number + item + kind, "TOTAL", header),
-					...report.totalPerDay.map((value, dayIndex) => cell(dayX(dayIndex), day, value, header)),
-					cell(totalX, total, report.total, header),
-				],
-			},
-		],
+		rows: [...titleRows, spacer(8), ...markTable([headerRow], [...itemRows, totalRow])],
 	};
 }
 
@@ -1495,8 +1478,22 @@ function createExcelLayout(reportType, value) {
 	return buildLayout(value);
 }
 
+// Paper wider than A4 landscape, like the billing PDF page. ExcelJS cannot write the
+// paperWidth/paperHeight attributes, so they are added to the saved sheet XML.
+async function setCustomPaperSize(buffer, layout) {
+	const millimetres = (points) => `${Math.round((points / 72) * 25.4 * 100) / 100}mm`;
+	const zip = await JSZip.loadAsync(buffer);
+	const sheetPath = "xl/worksheets/sheet1.xml";
+	const sheet = await zip.file(sheetPath).async("string");
+	// Landscape swaps the sides, so the long side is the paper height
+	const paper = `paperWidth="${millimetres(A4_POINTS.landscape[1])}" paperHeight="${millimetres(layout.pageWidth)}"`;
+	zip.file(sheetPath, sheet.replace("<pageSetup ", `<pageSetup ${paper} `));
+	return zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });
+}
+
 export async function exportExcel(reportType, value) {
-	const workbook = writeWorksheet(createExcelLayout(reportType, value));
-	const buffer = await workbook.xlsx.writeBuffer();
+	const layout = createExcelLayout(reportType, value);
+	let buffer = await writeWorksheet(layout).xlsx.writeBuffer();
+	if (layout.pageWidth) buffer = await setCustomPaperSize(buffer, layout);
 	return new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
 }
