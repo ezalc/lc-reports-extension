@@ -1,5 +1,4 @@
 import ExcelJS from "exceljs/dist/exceljs.min.js";
-import JSZip from "jszip";
 import {
 	countWrappedLines,
 	measureTextWidth,
@@ -459,7 +458,8 @@ const weightTotalCells = (totalGrossWeight) => [
 // Cells have an absolute x and width in PDF points. The column grid is the union of
 // all x edges, and a cell spans the columns it covers. Styling follows pdf-generator.js.
 
-const FONT_NAME = "Arial";
+// Same font the PDF uses and measures with. Excel for Windows has no Helvetica and uses Arial instead
+const FONT_NAME = "Helvetica";
 const PAGE_WIDTH = 595.28;
 const PAGE_HEIGHT = 841.89;
 
@@ -469,6 +469,12 @@ const sumOf = (numbers) => numbers.reduce((total, number) => total + number, 0);
 
 
 const spacer = (height) => ({ height, cells: [] });
+
+// Lines a cell needs. Excel for Mac rounds font sizes to whole points (measured), so text
+// that just fits in the PDF can wrap once more in Excel. Taking the larger count gives such
+// a row one more line instead of cutting off text.
+const cellLineCount = (text, size, width, bold) =>
+	Math.max(countWrappedLines(text, size, width, bold), countWrappedLines(text, Math.round(size), width, bold));
 
 // Largest bold size (0.5 steps) that fits the text in maxLines, like fitFontSize() in the PDF
 const fitFontSize = (text, maxSize, minSize, width, maxLines) => {
@@ -482,7 +488,9 @@ const fitFontSize = (text, maxSize, minSize, width, maxLines) => {
 const fittedHeadingRow = (text, width, { maxSize, minSize, maxLines }) => {
 	const size = fitFontSize(text, maxSize, minSize, width, maxLines);
 	return {
-		height: countWrappedLines(text, size, width, true) * size * 1.3,
+		// An Excel cell keeps about 3 points of inner padding each side and its glyphs can run a
+		// few percent wider than the PDF's, so leave room for one more line when it is close
+		height: cellLineCount(text, size, width * 0.97, true) * size * 1.3,
 		cells: [block(0, width, text, { size, bold: true })],
 	};
 };
@@ -542,7 +550,7 @@ function tableRows({
 		}
 		const contentHeight = Math.max(
 			...cells.map(
-				(cell) => countWrappedLines(cell.text, cell.size, cell.width - padding * 2, cell.bold) * (rowLineHeight ?? cell.size * 1.25) + padding * 2,
+				(cell) => cellLineCount(cell.text, cell.size, cell.width - padding * 2, cell.bold) * (rowLineHeight ?? cell.size * 1.25) + padding * 2,
 			),
 		);
 		return { height: Math.max(rowMinHeight, contentHeight), cells };
@@ -602,7 +610,7 @@ function lineTableRows({
 			borderBottom,
 		}));
 		const lineCount = Math.max(
-			...cells.map((cell) => countWrappedLines(cell.text, fontSize, cell.width - paddingHorizontal * 2, bold)),
+			...cells.map((cell) => cellLineCount(cell.text, fontSize, cell.width - paddingHorizontal * 2, bold)),
 		);
 		return { height: lineCount * lineHeight + paddingVertical * 2 + heightAdjustment, cells };
 	};
@@ -682,16 +690,18 @@ function paginate(layout) {
 }
 
 function writeWorksheet(layout) {
-	const rows = paginate(layout);
+	// A fit-to-width sheet gets its page breaks from the app (Excel ignores manual breaks then)
+	const rows = layout.fitToWidth ? layout.rows : paginate(layout);
 	const workbook = new ExcelJS.Workbook();
 	const worksheet = workbook.addWorksheet("Report", {
 		views: [{ showGridLines: false }],
 		pageSetup: {
-			// A custom width is written after ExcelJS, see setCustomPaperSize()
-			paperSize: layout.pageWidth ? undefined : 9,
+			paperSize: 9,
 			orientation: layout.orientation,
-			// 100%, not fit-to-page, so the app prints at the same size the PDF uses
-			fitToPage: false,
+			// 100% so the app prints at the same size the PDF uses, unless the sheet is wider than the page
+			fitToPage: Boolean(layout.fitToWidth),
+			fitToWidth: 1,
+			fitToHeight: 0,
 			scale: 100,
 			margins: {
 				left: layout.margins.left / 72,
@@ -703,6 +713,12 @@ function writeWorksheet(layout) {
 			},
 		},
 	});
+
+	if (layout.fitToWidth) {
+		// The app sets the page breaks here, so repeat the table header on each page like the PDF
+		const headerRowNumbers = rows.flatMap((row, index) => (row.headerOf ? [index + 1] : []));
+		if (headerRowNumbers.length) worksheet.pageSetup.printTitlesRow = `${headerRowNumbers[0]}:${headerRowNumbers.at(-1)}`;
+	}
 
 	const roundedEdge = (edge) => Math.round(edge * 100) / 100;
 	const edges = new Set([0]);
@@ -718,10 +734,13 @@ function writeWorksheet(layout) {
 		return sortedEdges.findIndex((candidate) => Math.abs(candidate - target) < 0.02);
 	};
 
-	// One width unit prints as 5.55 points (measured from a LibreOffice save as PDF).
-	// Dividing by a bit more keeps a full-width sheet just inside the page, so it prints at 100%.
+	// Excel for Mac: 1 width unit = 6 pt, columns round to whole points (measured). Edges stay whole points, 1 pt inside the page, so the last column never spills.
+	// LibreOffice (5.55) and Excel for Windows (about 5.25) print narrower, so it still fits.
+	const printableWidth = A4_POINTS[layout.orientation][0] - layout.margins.left - layout.margins.right;
+	const columnLimit = layout.fitToWidth ? Infinity : Math.floor(printableWidth) - 1;
+	const columnEdge = (edge) => Math.min(Math.floor(edge), columnLimit);
 	worksheet.columns = sortedEdges.slice(1).map((edge, index) => ({
-		width: Math.max(0.1, (edge - sortedEdges[index]) / 5.56),
+		width: Math.max(0.1, (columnEdge(edge) - columnEdge(sortedEdges[index])) / 6),
 	}));
 
 	const borderStyleFor = (rule) => (rule.thick ? "medium" : "thin");
@@ -942,10 +961,9 @@ function billingLayout(data = {}) {
 	const dayWidth = 28;
 	const margins = { top: 28, right: 24, bottom: 28, left: 24 };
 	const contentWidth = 412 + deliveryCount * dayWidth;
-	// Like the PDF: the page is as wide as the table needs (at least A4 landscape),
-	// and the title, rule and footer span the whole page
-	const pageWidth = Math.max(PAGE_HEIGHT, contentWidth + margins.left + margins.right);
-	const pageContentWidth = pageWidth - margins.left - margins.right;
+	// The PDF page is as wide as the table needs (at least A4 landscape) and the title, rule and
+	// footer span it. Excel cannot print a custom width, so the sheet is shrunk to fit A4 landscape.
+	const pageContentWidth = Math.max(PAGE_HEIGHT - margins.left - margins.right, contentWidth);
 	const columns = [
 		{ width: 22, align: "center", headerAlign: "center" },
 		{ width: 108 },
@@ -973,7 +991,7 @@ function billingLayout(data = {}) {
 	const blankTrailing = ["", "", ""];
 	return {
 		orientation: "landscape",
-		pageWidth: pageWidth > PAGE_HEIGHT ? pageWidth : undefined,
+		fitToWidth: true,
 		margins,
 		rows: [
 			textRow(22, pageContentWidth, billing.reportTitle, { size: 16, bold: true }),
@@ -1478,22 +1496,7 @@ function createExcelLayout(reportType, value) {
 	return buildLayout(value);
 }
 
-// Paper wider than A4 landscape, like the billing PDF page. ExcelJS cannot write the
-// paperWidth/paperHeight attributes, so they are added to the saved sheet XML.
-async function setCustomPaperSize(buffer, layout) {
-	const millimetres = (points) => `${Math.round((points / 72) * 25.4 * 100) / 100}mm`;
-	const zip = await JSZip.loadAsync(buffer);
-	const sheetPath = "xl/worksheets/sheet1.xml";
-	const sheet = await zip.file(sheetPath).async("string");
-	// Landscape swaps the sides, so the long side is the paper height
-	const paper = `paperWidth="${millimetres(A4_POINTS.landscape[1])}" paperHeight="${millimetres(layout.pageWidth)}"`;
-	zip.file(sheetPath, sheet.replace("<pageSetup ", `<pageSetup ${paper} `));
-	return zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });
-}
-
 export async function exportExcel(reportType, value) {
-	const layout = createExcelLayout(reportType, value);
-	let buffer = await writeWorksheet(layout).xlsx.writeBuffer();
-	if (layout.pageWidth) buffer = await setCustomPaperSize(buffer, layout);
+	const buffer = await writeWorksheet(createExcelLayout(reportType, value)).xlsx.writeBuffer();
 	return new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
 }
