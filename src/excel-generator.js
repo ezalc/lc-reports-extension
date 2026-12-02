@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs/dist/exceljs.min.js";
 import {
+	INVENTORY_TABLES,
 	countWrappedLines,
 	linenMovementDayGrid,
 	qcDayGrid,
@@ -1461,6 +1462,52 @@ function dayGridLayout(report) {
 	};
 }
 
+// ---- inventory ----
+
+// Sizes and gaps follow generateInventoryReport.ts. Shows the backend numbers as given, totals too.
+function inventoryLayout(data = {}) {
+	const margins = { top: 40, right: 36, bottom: 40, left: 36 };
+	const contentWidth = PAGE_WIDTH - margins.left - margins.right;
+	const columnsFor = (count, nameWidth) => [
+		{ width: nameWidth },
+		...Array.from({ length: count - 1 }, () => ({ width: (contentWidth - nameWidth) / (count - 1), align: "right", headerAlign: "right" })),
+	];
+	// Total is bold. No bold setting on the others, so the total row stays bold.
+	const section = (table) => {
+		const countCells = (row) => table.counts.map((field) => ({ text: numberOrNotAvailable(row[field]), bold: field === "total" || undefined }));
+		const rows = asArray(data[table.dataField]);
+		return [
+			spacer(16),
+			{ height: 15, keepTogether: 22, cells: [block(0, contentWidth, table.title.toUpperCase(), { size: 9, bold: true })] },
+			...tableRows({
+				columns: columnsFor(table.headers.length, table.nameWidth),
+				headerRows: [table.headers],
+				rows: rows.length
+					? [
+							...rows.map((row) => ({ cells: [textOrNotAvailable(row[table.nameField]), ...countCells(row)] })),
+							{ cells: ["Total", ...countCells(data[table.totalField] ?? {})], bold: true },
+						]
+					: [{ cells: [{ text: table.emptyText, span: table.headers.length, align: "center" }], minHeight: 28 }],
+				fontSize: 8.5,
+				headerFontSize: 8,
+				minHeight: 20,
+			}),
+			...(table.note ? [spacer(4), textRow(10.4, contentWidth, table.note, { size: 8 })] : []),
+		];
+	};
+	return {
+		orientation: "portrait",
+		margins,
+		rows: [
+			textRow(20.8, contentWidth, data.reportTitle ?? "Linen & Trolley Inventory", { size: 16, bold: true }),
+			spacer(4),
+			{ height: 11.7, cells: [block(0, contentWidth, `As at ${formatDateTime(data.generatedOn)}`, { size: 9 })] },
+			ruleRow(contentWidth, 8),
+			...INVENTORY_TABLES.flatMap(section),
+		],
+	};
+}
+
 // ---- entry point ----
 
 const layoutBuilders = {
@@ -1473,6 +1520,7 @@ const layoutBuilders = {
 	"weight-summary": (value) => weightSummaryLayout(createWeightSummaryReportData(value)),
 	"qc": (value) => dayGridLayout(qcDayGrid(createQcReportData(value))),
 	"linen-movement": (value) => dayGridLayout(linenMovementDayGrid(value)),
+	"inventory": (value) => inventoryLayout(value),
 };
 
 function createExcelLayout(reportType, value) {
