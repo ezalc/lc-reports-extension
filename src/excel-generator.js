@@ -1,6 +1,8 @@
 import ExcelJS from "exceljs/dist/exceljs.min.js";
 import {
 	countWrappedLines,
+	linenMovementDayGrid,
+	qcDayGrid,
 	measureTextWidth,
 	NOT_AVAILABLE,
 	textOrNotAvailable,
@@ -767,6 +769,7 @@ function writeWorksheet(layout) {
 				vertical: cell.valign ?? "top",
 				wrapText: cell.wrap ?? true,
 				textRotation: cell.rotate ?? 0,
+				shrinkToFit: cell.shrinkToFit ?? false,
 				indent: cell.indent ?? 0,
 			};
 			const border = {};
@@ -1372,41 +1375,15 @@ function weightSummaryLayout(data = {}) {
 	};
 }
 
-// ---- qc torn and discard ----
+// ---- day grid: qc torn and discard, linen movement ----
 
-// Sheet is about as wide as the A4 landscape page is, so one page print fills the width
-// Totals come from the data, nothing is summed here
-function normalizeQc(data = {}) {
-	const days = asArray(data.days);
-	const countsOf = (values) => days.map((_, index) => toNumber(asArray(values)[index]));
-	const startDate = toDate(data.date);
-	return {
-		reportTitle: data.reportTitle ?? "LC TORN & DISCARD",
-		dateText: startDate
-			? `${startDate.getDate()} ${startDate.toLocaleString("en-GB", { month: "long" })}, ${startDate.getFullYear()}`
-			: NOT_AVAILABLE,
-		dayLabels: days.map((day) => {
-			const date = toDate(day);
-			return date ? `${date.getDate()}-${MONTH_NAMES[date.getMonth()]}-${String(date.getFullYear()).slice(-2)}` : NOT_AVAILABLE;
-		}),
-		rows: asArray(data.items).map((item) => ({
-			item: textOrNotAvailable(item.item),
-			torn: countsOf(item.torn),
-			discard: countsOf(item.discard),
-			total: toNumber(item.total),
-		})),
-		totalPerDay: countsOf(data.totalPerDay),
-		total: toNumber(data.total),
-	};
-}
-
-// Sizes follow generateQcReport.ts: fixed side columns, day columns share the rest of the
+// Sizes follow dayGrid.ts in lc-pdf: fixed side columns, day columns share the rest of the
 // A4 landscape width, and rows shrink (14 down to 8) so the table fits one page
-const QC_SIZES = { margin: 24, headerHeight: 40, number: 20, item: 110, kind: 42, total: 34, maxRowHeight: 14, minRowHeight: 8 };
+const DAY_GRID_SIZES = { margin: 24, headerHeight: 40, number: 20, item: 110, kind: 42, total: 34, maxRowHeight: 14, minRowHeight: 8 };
 
-function qcLayout(data = {}) {
-	const report = normalizeQc(data);
-	const { margin, headerHeight, number, item, kind, total, maxRowHeight, minRowHeight } = QC_SIZES;
+// One column per day, two lines per item, a total column and total lines (QC and linen movement)
+function dayGridLayout(report) {
+	const { margin, headerHeight, number, item, kind, total, maxRowHeight, minRowHeight } = DAY_GRID_SIZES;
 	const margins = { top: margin, right: margin, bottom: margin, left: margin };
 	const contentWidth = PAGE_HEIGHT - margin * 2;
 	const dayColumns = report.dayLabels.length;
@@ -1416,17 +1393,19 @@ function qcLayout(data = {}) {
 
 	const titleRows = [
 		{ text: report.reportTitle, size: 16 },
-		{ text: report.dateText, size: 11 },
+		{ text: report.hotelName, size: 11 },
+		{ text: report.periodText, size: 11 },
 	]
 		.filter(({ text }) => text)
 		.map(({ text, size }) => ({ height: size * 1.3 + 4, cells: [block(0, contentWidth, text, { size, bold: true })] }));
 	const titleHeight = sumOf(titleRows.map((row) => row.height)) + 8;
-	const rowCount = report.rows.length * 2 + 1;
+	const rowCount = report.rows.length * 2 + report.totalLines.length;
 	const rowHeight = Math.min(maxRowHeight, Math.max(minRowHeight, (PAGE_WIDTH - margin * 2 - titleHeight - headerHeight) / rowCount));
 	const fontSize = Math.min(7.5, rowHeight - 3);
 
+	// Shrink to fit, like the PDF grid, so big counts still show in the narrow day columns
 	const cell = (x, width, text, style = {}) =>
-		block(x, width, text, { size: fontSize, align: "center", valign: "middle", border: true, ...style });
+		block(x, width, text, { size: fontSize, align: "center", valign: "middle", border: true, wrap: false, shrinkToFit: true, ...style });
 	const header = { bold: true };
 	const headerRow = {
 		height: headerHeight,
@@ -1440,40 +1419,45 @@ function qcLayout(data = {}) {
 			cell(totalX, total, "TOTAL", header),
 		],
 	};
-	const itemRows = report.rows.flatMap((row, index) => [
-		{
-			height: rowHeight,
-			// The two rows of an item share merged cells, so they stay on one page
-			keepTogether: rowHeight * 2,
-			cells: [
-				cell(0, number, index + 1, { rowSpan: 2 }),
-				cell(number, item, row.item, { rowSpan: 2 }),
-				cell(number + item, kind, "TORN", { bold: true }),
-				...row.torn.map((value, dayIndex) => cell(dayX(dayIndex), day, value || "")),
-				cell(totalX, total, row.total, { rowSpan: 2, bold: true, size: fontSize + 1.5 }),
-			],
-		},
-		{
-			height: rowHeight,
-			cells: [
-				cell(number + item, kind, "DISCARD", { bold: true }),
-				...row.discard.map((value, dayIndex) => cell(dayX(dayIndex), day, value || "")),
-			],
-		},
-	]);
-	const totalRow = {
+	const lineCells = (line) => [
+		cell(number + item, kind, line.label, { bold: true }),
+		...line.values.map((value, dayIndex) => cell(dayX(dayIndex), day, value || "")),
+	];
+	const itemRows = report.rows.flatMap((row, index) => {
+		const [first, second] = row.lines;
+		return [
+			{
+				height: rowHeight,
+				// The two lines of an item share merged cells, so they stay on one page
+				keepTogether: rowHeight * 2,
+				cells: [
+					cell(0, number, index + 1, { rowSpan: 2 }),
+					cell(number, item, row.item, { rowSpan: 2 }),
+					...lineCells(first),
+					row.total === undefined
+						? cell(totalX, total, first.total, { bold: true })
+						: cell(totalX, total, row.total, { rowSpan: 2, bold: true, size: fontSize + 1.5 }),
+				],
+			},
+			{
+				height: rowHeight,
+				cells: [...lineCells(second), ...(row.total === undefined ? [cell(totalX, total, second.total, { bold: true })] : [])],
+			},
+		];
+	});
+	const totalRows = report.totalLines.map((line) => ({
 		height: rowHeight,
 		cells: [
-			cell(0, number + item + kind, "TOTAL", header),
-			...report.totalPerDay.map((value, dayIndex) => cell(dayX(dayIndex), day, value, header)),
-			cell(totalX, total, report.total, header),
+			cell(0, number + item + kind, line.label, header),
+			...line.values.map((value, dayIndex) => cell(dayX(dayIndex), day, value, header)),
+			cell(totalX, total, line.total, header),
 		],
-	};
+	}));
 
 	return {
 		orientation: "landscape",
 		margins,
-		rows: [...titleRows, spacer(8), ...markTable([headerRow], [...itemRows, totalRow])],
+		rows: [...titleRows, spacer(8), ...markTable([headerRow], [...itemRows, ...totalRows])],
 	};
 }
 
@@ -1487,7 +1471,8 @@ const layoutBuilders = {
 	"service-summary": (value) => serviceSummaryLayout(value),
 	"movement-summary": (value) => movementSummaryLayout(createRewashReportData(value)),
 	"weight-summary": (value) => weightSummaryLayout(createWeightSummaryReportData(value)),
-	"qc": (value) => qcLayout(createQcReportData(value)),
+	"qc": (value) => dayGridLayout(qcDayGrid(createQcReportData(value))),
+	"linen-movement": (value) => dayGridLayout(linenMovementDayGrid(value)),
 };
 
 function createExcelLayout(reportType, value) {

@@ -10,6 +10,7 @@ import {
 	generateDeliveryOrderPdf,
 	generateLinenDeliveryOrdersPdf,
 	generateNonMovementReportPdf,
+	generateLinenMovementReportPdf,
 	generateQcReportPdf,
 	generateRewashReportPdf,
 	generateSummaryReportPdf,
@@ -27,6 +28,7 @@ const PDF_REPORTS = {
 	"movement-summary": { createData: createRewashReportData, generate: generateRewashReportPdf },
 	"weight-summary": { createData: createWeightSummaryReportData, generate: generateWeightSummaryReportPdf },
 	"qc": { createData: createQcReportData, generate: generateQcReportPdf },
+	"linen-movement": { createData: (value) => value, generate: generateLinenMovementReportPdf },
 };
 
 export async function exportPdf(reportType, value) {
@@ -48,6 +50,7 @@ export const REPORT_NAMES = {
 	"movement-summary": "Movement summary report",
 	"weight-summary": "Weight summary",
 	"qc": "QC report",
+	"linen-movement": "Linen movement report",
 };
 
 export function downloadBlob(blob, filename) {
