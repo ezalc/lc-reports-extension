@@ -1492,7 +1492,6 @@ function inventoryLayout(data = {}) {
 				headerFontSize: 8,
 				minHeight: 20,
 			}),
-			...(table.note ? [spacer(4), textRow(10.4, contentWidth, table.note, { size: 8 })] : []),
 		];
 	};
 	return {
@@ -1501,7 +1500,7 @@ function inventoryLayout(data = {}) {
 		rows: [
 			textRow(20.8, contentWidth, data.reportTitle ?? "Linen & Trolley Inventory", { size: 16, bold: true }),
 			spacer(4),
-			{ height: 11.7, cells: [block(0, contentWidth, `As at ${formatDateTime(data.generatedOn)}`, { size: 9 })] },
+			{ height: 11.7, cells: [block(0, contentWidth, `Generated on ${textOrNotAvailable(data.generatedOn)}`, { size: 9 })] },
 			ruleRow(contentWidth, 8),
 			...INVENTORY_TABLES.flatMap(section),
 		],
