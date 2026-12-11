@@ -55,7 +55,8 @@ const REPORT_TEXT = {
 	nonMovement: {
 		item: "Item",
 		daysSinceLastSeen: "No. of Days Since Last Seen",
-		agingHeaders: ["0 - 30", "31 - 60", "> 60"],
+		agingHeaders: ["31 - 60", "> 60"],
+		total: "Total",
 		noItems: "No items provided.",
 	},
 	serviceSummary: {
@@ -493,7 +494,8 @@ const fittedHeadingRow = (text, width, { maxSize, minSize, maxLines }) => {
 	return {
 		// An Excel cell keeps about 3 points of inner padding each side and its glyphs can run a
 		// few percent wider than the PDF's, so leave room for one more line when it is close
-		height: cellLineCount(text, size, width * 0.97, true) * size * 1.3,
+		// Excel for Mac rounds line heights up to whole points and needs about 3 points of padding
+		height: cellLineCount(text, size, width * 0.97, true) * Math.ceil(Math.round(size) * 1.3) + 3,
 		cells: [block(0, width, text, { size, bold: true })],
 	};
 };
@@ -962,7 +964,8 @@ function billingLayout(data = {}) {
 	const { deliveries, deliveryCount, items, summary, taxLabel, monthRange } = billing;
 	const labels = REPORT_TEXT.billing;
 
-	const dayWidth = 28;
+	// 42 fits 99,999.99, 84 fits the group header
+	const dayWidth = Math.max(42, 84 / deliveryCount);
 	const margins = { top: 28, right: 24, bottom: 28, left: 24 };
 	const contentWidth = 412 + deliveryCount * dayWidth;
 	// The PDF page is as wide as the table needs (at least A4 landscape) and the title, rule and
@@ -1100,7 +1103,7 @@ function nonMovementLayout(data = {}) {
 	const margins = { top: 36, right: 36, bottom: 36, left: 36 };
 	const contentWidth = PAGE_WIDTH - margins.left - margins.right;
 	const firstColumnWidth = contentWidth * 0.22;
-	const agingColumnWidth = (contentWidth - firstColumnWidth) / 4;
+	const agingColumnWidth = (contentWidth - firstColumnWidth) / 3;
 	const agingColumn = { width: agingColumnWidth, align: "right", headerAlign: "center" };
 
 	const bodyRows = [];
@@ -1129,13 +1132,14 @@ function nonMovementLayout(data = {}) {
 				headerRows: [
 					[
 						{ text: labels.item, align: "center", ...headerStyle },
-						{ text: labels.daysSinceLastSeen, span: 3, align: "center", ...headerStyle },
+						{ text: labels.daysSinceLastSeen, span: 2, align: "center", ...headerStyle },
+						{ text: labels.total, align: "center", ...headerStyle },
 					],
 					[
 						"",
 						{ text: labels.agingHeaders[0], align: "left", ...headerStyle },
 						{ text: labels.agingHeaders[1], align: "left", ...headerStyle },
-						{ text: labels.agingHeaders[2], align: "left", ...headerStyle },
+						"",
 					],
 				],
 				rows: bodyRows.length
