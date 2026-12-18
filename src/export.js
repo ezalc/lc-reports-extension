@@ -1,4 +1,5 @@
 import {
+	createCollectionOrderData,
 	createDailyReportData,
 	createDeliveryOrderData,
 	createNonMovementReportData,
@@ -6,6 +7,7 @@ import {
 	createRewashReportData,
 	createSummaryReportData,
 	createWeightSummaryReportData,
+	generateCollectionOrderReportPdf,
 	generateDailyReportPdf,
 	generateDeliveryOrderPdf,
 	generateLinenDeliveryOrdersPdf,
@@ -31,6 +33,7 @@ const PDF_REPORTS = {
 	"qc": { createData: createQcReportData, generate: generateQcReportPdf },
 	"linen-movement": { createData: (value) => value, generate: generateLinenMovementReportPdf },
 	"inventory": { createData: (value) => value, generate: generateInventoryReportPdf },
+	"collection-order": { createData: createCollectionOrderData, generate: generateCollectionOrderReportPdf },
 };
 
 export async function exportPdf(reportType, value) {
@@ -54,6 +57,7 @@ export const REPORT_NAMES = {
 	"qc": "QC report",
 	"linen-movement": "Linen movement report",
 	"inventory": "Linen and trolley inventory",
+	"collection-order": "Collection order report",
 };
 
 export function downloadBlob(blob, filename) {

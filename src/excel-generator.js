@@ -7,6 +7,7 @@ import {
 	measureTextWidth,
 	NOT_AVAILABLE,
 	textOrNotAvailable,
+	createCollectionOrderData,
 	createDailyReportData,
 	createDeliveryOrderData,
 	createNonMovementReportData,
@@ -81,6 +82,15 @@ const REPORT_TEXT = {
 		headers: ["D.O. Date", "D.O. Number", "Customer", "Delivered By", "P.L. Number", "Trolley", "Weight (inc. Trolley)", "Weight (kg)"],
 		noDeliveries: "No deliveries in this period.",
 	},
+	collectionOrder: {
+		summary: "Summary",
+		items: "Items",
+		rewashItems: "Rewash Items",
+		summaryHeaders: ["Created Date", "Created By", "Quantity"],
+		itemHeaders: ["Item", "Department", "Quantity", "Remarks"],
+		noItems: "No items.",
+		signature: "Signature",
+	},
 };
 
 // ---- values ----
@@ -132,6 +142,10 @@ const formatDayMonth = (value) => {
 const formatSlashDate = (value) => {
 	const date = toDate(value);
 	return date ? `${padTwoDigits(date.getDate())}/${padTwoDigits(date.getMonth() + 1)}/${date.getFullYear()}` : NOT_AVAILABLE;
+};
+const formatSlashDateTime = (value) => {
+	const date = toDate(value);
+	return date ? `${formatSlashDate(date)} ${padTwoDigits(date.getHours())}:${padTwoDigits(date.getMinutes())}` : NOT_AVAILABLE;
 };
 const formatWordDate = (date) => (date ? `${date.getDate()} ${MONTH_NAMES[date.getMonth()]} ${date.getFullYear()}` : NOT_AVAILABLE);
 const formatLocaleStamp = (value) => {
@@ -341,6 +355,29 @@ function normalizeWeightSummary(data = {}) {
 	};
 }
 
+function normalizeCollectionOrder(data = {}) {
+	const normalizeItem = (item) => ({
+		name: textOrNotAvailable(item.name ?? item.description),
+		department: textOrNotAvailable(item.department),
+		quantity: toNullableNumber(item.quantity),
+		remarks: item.remarks ?? "",
+	});
+	return {
+		reportTitle: data.reportTitle ?? "Collection Order",
+		orderNumber: textOrNotAvailable(data.orderNumber),
+		hotelName: textOrNotAvailable(data.hotelName),
+		generatedOn: data.generatedOn,
+		createdDate: data.createdDate,
+		createdBy: textOrNotAvailable(data.createdBy),
+		quantity: toNullableNumber(data.quantity),
+		itemsTitle: data.itemsTitle ?? REPORT_TEXT.collectionOrder.items,
+		items: asArray(data.items).map(normalizeItem),
+		rewashItems: asArray(data.rewashItems).map(normalizeItem),
+		signatureLabel: data.signature?.label ?? REPORT_TEXT.collectionOrder.signature,
+		signatureName: data.signature?.name ?? "",
+	};
+}
+
 // ---- table rows (display text) ----
 
 const deliveryItemCells = (item, index) => [
@@ -457,6 +494,13 @@ const weightTotalCells = (totalGrossWeight) => [
 	"",
 	"",
 	numberOrNotAvailable(totalGrossWeight),
+];
+
+const collectionItemCells = (item) => [
+	item.name,
+	item.department,
+	formatOrNotAvailable(item.quantity, formatInteger),
+	item.remarks,
 ];
 
 // Cells have an absolute x and width in PDF points. The column grid is the union of
@@ -597,10 +641,11 @@ function lineTableRows({
 	headerBottomRule = false,
 	totalRuleThick,
 	emptyHeight,
+	headerFill,
 }) {
 	const columnWidths = columns.map((column) => column.weight * width);
 	const columnX = columnWidths.map((_, index) => x + sumOf(columnWidths.slice(0, index)));
-	const buildRow = (values, { bold, borderTop, borderBottom, heightAdjustment = 0 }) => {
+	const buildRow = (values, { bold, borderTop, borderBottom, fill, heightAdjustment = 0 }) => {
 		const cells = values.map((value, index) => ({
 			x: columnX[index],
 			width: columnWidths[index],
@@ -613,6 +658,7 @@ function lineTableRows({
 			wrap: true,
 			borderTop,
 			borderBottom,
+			fill,
 		}));
 		const lineCount = Math.max(
 			...cells.map((cell) => cellLineCount(cell.text, fontSize, cell.width - paddingHorizontal * 2, bold)),
@@ -622,7 +668,8 @@ function lineTableRows({
 	const headerRows = [
 		buildRow(
 			columns.map((column) => column.label),
-			{
+			// A filled header is bold and has no rules
+			headerFill ? { bold: true, fill: headerFill } : {
 				bold: false,
 				borderTop: {},
 				borderBottom: headerBottomRule ? {} : undefined,
@@ -775,6 +822,7 @@ function writeWorksheet(layout) {
 				shrinkToFit: cell.shrinkToFit ?? false,
 				indent: cell.indent ?? 0,
 			};
+			if (cell.fill) target.fill = { type: "pattern", pattern: "solid", fgColor: { argb: cell.fill } };
 			const border = {};
 			if (cell.border) {
 				BORDER_SIDES.forEach((key) => (border[key] = { style: "thin", color: black }));
@@ -1512,6 +1560,85 @@ function inventoryLayout(data = {}) {
 	};
 }
 
+// ---- collection order ----
+
+const HEADER_GRAY = "FFD3D3D3";
+
+// Excel has its own look here: gray header bars and compact rows instead of the PDF's rules
+function collectionOrderLayout(data = {}) {
+	const report = normalizeCollectionOrder(data);
+	const { items, rewashItems } = report;
+	const labels = REPORT_TEXT.collectionOrder;
+
+	const margins = { top: 40, right: 40, bottom: 40, left: 40 };
+	const contentWidth = PAGE_HEIGHT - margins.left - margins.right;
+	const signatureWidth = 180;
+
+	const section = (title, columns, rows) => [
+		spacer(18),
+		{ height: 18, keepTogether: 70, cells: [block(0, contentWidth, title, { size: 12, bold: true })] },
+		spacer(6),
+		...lineTableRows({
+			width: contentWidth,
+			columns,
+			rows,
+			emptyText: labels.noItems,
+			fontSize: 9,
+			lineHeight: 12,
+			paddingVertical: 3,
+			emptyHeight: 24,
+			headerFill: HEADER_GRAY,
+		}),
+	];
+	// Normal and rewash items share the same table
+	const itemSection = (title, sectionItems) =>
+		section(
+			title,
+			[
+				{ label: labels.itemHeaders[0], weight: 0.4, align: "left" },
+				{ label: labels.itemHeaders[1], weight: 0.25, align: "left" },
+				{ label: labels.itemHeaders[2], weight: 0.1, align: "right" },
+				{ label: labels.itemHeaders[3], weight: 0.25, align: "left" },
+			],
+			sectionItems.map(collectionItemCells),
+		);
+	const signatureTextRow = (text, bold) => textRow(14, signatureWidth, text, { size: 9, bold });
+
+	return {
+		orientation: "landscape",
+		margins,
+		rows: [
+			fittedHeadingRow(`${report.reportTitle} - ${report.orderNumber}`, contentWidth, { maxSize: 20, minSize: 12, maxLines: 2 }),
+			fittedHeadingRow(report.hotelName, contentWidth, { maxSize: 14, minSize: 9, maxLines: 2 }),
+			textRow(14, contentWidth, `Generated On ${formatDateTime(report.generatedOn)}`, { size: 9 }),
+			...section(
+				labels.summary,
+				labels.summaryHeaders.map((label) => ({ label, weight: 1 / 3, align: "center" })),
+				[
+					[
+						formatSlashDateTime(report.createdDate),
+						report.createdBy,
+						formatOrNotAvailable(report.quantity, formatInteger),
+					],
+				],
+			),
+			// A table without rows is left out. If both are empty, Items shows "No items."
+			...(items.length || !rewashItems.length ? itemSection(report.itemsTitle, items) : []),
+			...(rewashItems.length ? itemSection(labels.rewashItems, rewashItems) : []),
+			spacer(20),
+			{
+				height: 40,
+				// The line, its label and the name stay on one page
+				keepTogether: report.signatureName ? 72 : 58,
+				cells: [block(0, signatureWidth, "", { borderBottom: {} })],
+			},
+			spacer(4),
+			signatureTextRow(report.signatureLabel, false),
+			...(report.signatureName ? [signatureTextRow(report.signatureName, true)] : []),
+		],
+	};
+}
+
 // ---- entry point ----
 
 const layoutBuilders = {
@@ -1525,6 +1652,7 @@ const layoutBuilders = {
 	"qc": (value) => dayGridLayout(qcDayGrid(createQcReportData(value))),
 	"linen-movement": (value) => dayGridLayout(linenMovementDayGrid(value)),
 	"inventory": (value) => inventoryLayout(value),
+	"collection-order": (value) => collectionOrderLayout(createCollectionOrderData(value)),
 };
 
 function createExcelLayout(reportType, value) {
